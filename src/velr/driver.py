@@ -4674,6 +4674,7 @@ class Table(_NativeHandle):
         wrong-thread handles, observed cancellation/deadlines, and export failures
         raise ``VelrError``.
         """
+        self._ensure_open()
         columns = self._normalize_json_text_columns(columns, arg_name="columns")
         numeric_export = getattr(lib, "velr_table_python_rows_with_numeric_prefix_malloc", None)
         if numeric_export is not None:
