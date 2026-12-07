@@ -39,6 +39,7 @@
     <li><a href="#node-similarity">Node Similarity</a></li>
     <li><a href="#embeddings-and-nearest-neighbors">Embeddings and nearest neighbors</a></li>
     <li><a href="#pathfinding">Pathfinding</a></li>
+    <li><a href="#bounded-shortest-distances">Bounded shortest distances</a></li>
     <li><a href="#graphalytics-profiles">Graphalytics profiles</a></li>
   </ul></li>
 </ul>
@@ -70,6 +71,14 @@ database unless the example uses data from an earlier section.</p>
 
 <p>Use <code>CALL gds.list()</code> to discover the procedures and scalar functions on your
 connection. To look up a family such as PageRank, run <code>CALL gds.list('pageRank')</code>.</p>
+
+<p>In a read query, GDS procedures can follow <code>MATCH</code>, <code>WITH</code>, <code>UNWIND</code>, or another
+read-only procedure call. Velr invokes the procedure for each incoming row
+and adds the fields named in <code>YIELD</code> to every result row. An invocation that
+returns no results contributes no rows. Give yielded fields unique names
+within the current scope. Use a leading <code>CALL</code> for procedures that change
+a projection or write to the database, and run each such call in a separate
+statement.</p>
 
 <p>A projection belongs to the connection that creates it. Drop it when you finish
 or close the connection to release its projections. Drop and recreate a named
@@ -130,11 +139,150 @@ as an alias definition to supply a default for missing values. If you omit
 defaults must be finite numbers. Types can use different source properties and
 defaults under the same alias.</li>
 <li><code>aggregation</code> accepts <code>'NONE'</code> and <code>'DEFAULT'</code>. Both keep parallel
-relationships and self-loops. <code>indexInverse</code> accepts a Boolean for directed
-projections. Omit it or set it to <code>false</code> on undirected projections.</li>
+relationships and self-loops. Set <code>indexInverse: true</code> on a directed type to
+enable reverse traversal from the same graph in bounded shortest-distance
+queries. Velr builds the reverse index on first use and counts it against the
+connection's GDS memory budget. Omit the option or set it to <code>false</code> on
+undirected projections.</li>
 <li>The fourth argument also accepts <code>readConcurrency</code>, a positive Integer with
 default <code>4</code>. Projection uses one thread.</li>
 </ul>
+
+<h3 id="project-from-cypher">Project from Cypher</h3>
+
+<p>Use the <code>gds.graph.project</code> aggregate to project rows selected by a Cypher
+query. Each row supplies a stored source node and an optional stored target
+node. A null or omitted target contributes the source node without an edge.
+Parallel relationships and self-loops remain distinct, and projected node IDs
+are database IDs that can be resolved with <code>gds.util.asNode</code>.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">MATCH</span><span class="w"> </span><span class="p">(</span><span class="n">source</span><span class="p">:</span><span class="n">Account</span><span class="w"> </span><span class="p">{</span><span class="n">region</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">region</span><span class="p">})</span>
+<span class="k">OPTIONAL</span><span class="w"> </span><span class="k">MATCH</span><span class="w"> </span><span class="p">(</span><span class="n">source</span><span class="p">)</span><span class="o">-[</span><span class="n">r</span><span class="p">:</span><span class="n">TRANSFER</span><span class="o">]-&gt;</span><span class="p">(</span><span class="n">target</span><span class="p">:</span><span class="n">Account</span><span class="w"> </span><span class="p">{</span><span class="n">region</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">region</span><span class="p">})</span>
+<span class="k">WITH</span><span class="w"> </span><span class="n">gds</span><span class="p">.</span><span class="n">graph</span><span class="p">.</span><span class="n">project</span><span class="p">(</span><span class="err">$</span><span class="n">graphName</span><span class="p">,</span><span class="w"> </span><span class="n">source</span><span class="p">,</span><span class="w"> </span><span class="n">target</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">sourceNodeLabels</span><span class="p">:</span><span class="w"> </span><span class="s">'Account'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">targetNodeLabels</span><span class="p">:</span><span class="w"> </span><span class="s">'Account'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">relationshipType</span><span class="p">:</span><span class="w"> </span><span class="n">type</span><span class="p">(</span><span class="n">r</span><span class="p">),</span>
+<span class="w">  </span><span class="n">relationshipProperties</span><span class="p">:</span><span class="w"> </span><span class="k">CASE</span><span class="w"> </span><span class="k">WHEN</span><span class="w"> </span><span class="n">r</span><span class="w"> </span><span class="k">IS</span><span class="w"> </span><span class="k">NULL</span><span class="w"> </span><span class="k">THEN</span><span class="w"> </span><span class="p">{}</span><span class="w"> </span><span class="n">ELSE</span><span class="w"> </span><span class="p">{</span><span class="n">cost</span><span class="p">:</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">amount</span><span class="w"> </span><span class="p">*</span><span class="w"> </span><span class="err">$</span><span class="n">rate</span><span class="p">}</span><span class="w"> </span><span class="k">END</span>
+<span class="p">},</span><span class="w"> </span><span class="p">{</span><span class="n">inverseIndexedRelationshipTypes</span><span class="p">:</span><span class="w"> </span><span class="o">[</span><span class="s">'TRANSFER'</span><span class="o">]</span><span class="p">})</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">graph</span>
+<span class="k">RETURN</span><span class="w"> </span><span class="n">graph</span><span class="p">.</span><span class="n">graphName</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">graphName</span><span class="p">,</span><span class="w"> </span><span class="n">graph</span><span class="p">.</span><span class="n">nodeCount</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">nodeCount</span><span class="p">,</span>
+<span class="w">       </span><span class="n">graph</span><span class="p">.</span><span class="n">relationshipCount</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">relationshipCount</span>
+</code></pre>
+</div>
+
+<ul>
+<li>Use one aggregate as the sole projection item in <code>RETURN</code> or in a <code>WITH</code>
+followed by <code>RETURN</code>. The graph name and optional configuration are
+statement constants or parameters. The row-specific data configuration
+can use expressions from the query.</li>
+<li>A leading uncorrelated read-only <code>CALL { ... }</code> can supply rows. Use
+<code>UNION ALL</code> to combine branches with the same output aliases. One branch
+can supply source nodes with null targets, and another can supply edges
+with computed properties.</li>
+<li>The planner uses the native graph reader for an equivalent whole-label
+match and single directed relationship type when the data configuration
+can be read from storage. Filtered or computed input streams as Cypher rows.</li>
+<li>Omit <code>relationshipType</code> to use the default type. Project relationship
+properties as numeric values. Within a projected type, a missing value
+for a projected relationship property is stored as NaN. Supply a finite
+default in Cypher when required by the algorithm.</li>
+<li>Use <code>sourceNodeLabels</code> and <code>targetNodeLabels</code> with a string or list of
+strings, and <code>sourceNodeProperties</code> and <code>targetNodeProperties</code> with maps of
+numeric properties. Use one numeric type per node property. A node's first
+occurrence determines its projected labels and properties.</li>
+<li>The configuration accepts <code>inverseIndexedRelationshipTypes</code>, including
+<code>['*']</code> for all types. Projection runs serially, with optional
+<code>readConcurrency: 1</code>.</li>
+<li>The summary contains <code>graphName</code>, <code>nodeCount</code>, <code>relationshipCount</code>,
+<code>projectMillis</code>, <code>query</code>, and <code>configuration</code>. With no input rows the
+aggregate returns null. Run projection outside explicit transactions.
+Publication requires a complete successful build and a fresh graph name.
+<code>EXPLAIN</code> leaves the catalog intact.</li>
+</ul>
+
+<h4 id="project-exact-relationship-keys">Project exact relationship keys</h4>
+
+<p>Use the <code>velr.gds.graph.project</code> aggregate to attach an exact key to each
+directed relationship. It takes the same arguments as <code>gds.graph.project</code>.
+Set <code>relationshipKey</code> in the row data map to an Integer expression.
+<code>id(r)</code> identifies a stored relationship in this projection, or use an
+application identifier such as <code>r.key</code>.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">MATCH</span><span class="w"> </span><span class="p">(</span><span class="n">source</span><span class="p">:</span><span class="n">Account</span><span class="p">)</span>
+<span class="k">OPTIONAL</span><span class="w"> </span><span class="k">MATCH</span><span class="w"> </span><span class="p">(</span><span class="n">source</span><span class="p">)</span><span class="o">-[</span><span class="n">r</span><span class="p">:</span><span class="n">TRANSFER</span><span class="o">]-&gt;</span><span class="p">(</span><span class="n">target</span><span class="p">:</span><span class="n">Account</span><span class="p">)</span>
+<span class="k">WITH</span><span class="w"> </span><span class="n">velr</span><span class="p">.</span><span class="n">gds</span><span class="p">.</span><span class="n">graph</span><span class="p">.</span><span class="n">project</span><span class="p">(</span><span class="s">'keyed_transfers'</span><span class="p">,</span><span class="w"> </span><span class="n">source</span><span class="p">,</span><span class="w"> </span><span class="n">target</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">relationshipKey</span><span class="p">:</span><span class="w"> </span><span class="n">id</span><span class="p">(</span><span class="n">r</span><span class="p">),</span>
+<span class="w">  </span><span class="n">relationshipType</span><span class="p">:</span><span class="w"> </span><span class="s">'TRANSFER'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">relationshipProperties</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="n">cost</span><span class="p">:</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">amount</span><span class="p">}</span>
+<span class="p">})</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">graph</span>
+<span class="k">RETURN</span><span class="w"> </span><span class="n">graph</span><span class="p">.</span><span class="n">graphName</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">graphName</span><span class="p">,</span><span class="w"> </span><span class="n">graph</span><span class="p">.</span><span class="n">relationshipCount</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">relationshipCount</span>
+</code></pre>
+</div>
+
+<p>Give each edge a unique signed 64-bit Integer across the whole projection.
+Duplicate keys, missing keys, and Float values fail the build. A null target
+contributes a source node and needs no key. Keys stay exact when graph
+construction reorders edges, and each parallel edge keeps its own key.
+The keys belong to this projection. Choose stable application identifiers
+when you need to correlate relationships across projections. See
+<a href="#return-exact-path-relationship-keys">Return exact path relationship keys</a>.</p>
+
+<h3 id="construct-a-named-graph-from-application-data">Construct a named graph from application data</h3>
+
+<p>In Python, pass column mappings or PyArrow tables to <code>Gds.construct</code>. For
+large inputs, pass numeric arrays directly as column values. The constructor
+consumes the columns synchronously and the connection owns the resulting
+projection. Use one <code>nodeId</code> column with unique signed 64-bit integers,
+including isolated nodes.
+The relationship input needs <code>sourceNodeId</code> and <code>targetNodeId</code>. To retain exact
+relationship keys, pass <code>relationship_key_column="key"</code> and supply a column of
+unique signed 64-bit integers named <code>key</code>. Each other column supplies a finite
+numeric weight under its own name. The graph has one directed relationship
+domain and retains parallel arcs.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">velr</span><span class="w"> </span><span class="kn">import</span> <span class="n">Velr</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">velr_gds</span><span class="w"> </span><span class="kn">import</span> <span class="n">Gds</span>
+
+<span class="k">with</span> <span class="n">Velr</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="n">extensions</span><span class="o">=</span><span class="p">[</span><span class="n">Gds</span><span class="p">()])</span> <span class="k">as</span> <span class="n">db</span><span class="p">:</span>
+    <span class="n">Gds</span><span class="o">.</span><span class="n">construct</span><span class="p">(</span>
+        <span class="n">db</span><span class="p">,</span>
+        <span class="s2">"links"</span><span class="p">,</span>
+        <span class="p">{</span><span class="s2">"nodeId"</span><span class="p">:</span> <span class="p">[</span><span class="mi">400</span><span class="p">,</span> <span class="mi">100</span><span class="p">,</span> <span class="mi">200</span><span class="p">]},</span>
+        <span class="p">{</span>
+            <span class="s2">"sourceNodeId"</span><span class="p">:</span> <span class="p">[</span><span class="mi">100</span><span class="p">,</span> <span class="mi">100</span><span class="p">],</span>
+            <span class="s2">"targetNodeId"</span><span class="p">:</span> <span class="p">[</span><span class="mi">200</span><span class="p">,</span> <span class="mi">200</span><span class="p">],</span>
+            <span class="s2">"key"</span><span class="p">:</span> <span class="p">[</span><span class="mi">9007199254740993</span><span class="p">,</span> <span class="mi">9007199254740995</span><span class="p">],</span>
+            <span class="s2">"cost"</span><span class="p">:</span> <span class="p">[</span><span class="mf">18.0</span><span class="p">,</span> <span class="mf">12.0</span><span class="p">],</span>
+        <span class="p">},</span>
+        <span class="n">relationship_key_column</span><span class="o">=</span><span class="s2">"key"</span><span class="p">,</span>
+        <span class="n">index_inverse</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+    <span class="p">)</span>
+    <span class="k">with</span> <span class="n">db</span><span class="o">.</span><span class="n">exec_one</span><span class="p">(</span><span class="s2">"""</span>
+<span class="s2">        CALL velr.gds.shortestPath.dijkstra.stream('links', {</span>
+<span class="s2">          sourceNode: 0, targetNodes: [1], relationshipWeightProperty: 'cost'</span>
+<span class="s2">        })</span>
+<span class="s2">        YIELD nodeIds, totalCost, relationshipKeys</span>
+<span class="s2">        RETURN nodeIds, totalCost, relationshipKeys</span>
+<span class="s2">    """</span><span class="p">)</span> <span class="k">as</span> <span class="n">result</span><span class="p">:</span>
+        <span class="nb">print</span><span class="p">(</span><span class="n">result</span><span class="o">.</span><span class="n">to_records</span><span class="p">())</span>
+</code></pre>
+</div>
+
+<p>Projected node IDs start at zero and follow ascending input ID order. In this
+example, projected ID <code>0</code> refers to input ID <code>100</code>. Read the original IDs with
+<code>CALL gds.graph.nodeProperty.stream('links', 'nodeId')</code>. Use numeric outputs
+such as <code>nodeIds</code> and <code>totalCost</code> for the resulting projection. Database writes
+and graph-entity <code>path</code> results require a projection backed by stored nodes.</p>
+
+<p>In Cypher, use <code>CALL velr.gds.graph.construct(name, nodeIds, relationshipColumns, configuration)</code>.
+Pass the node ID list as the second argument and a map from relationship column
+names to lists as the third. The optional configuration accepts <code>indexInverse</code>
+with default <code>false</code> and <code>relationshipKeyColumn</code> to select the exact-key
+column. Construction creates no stored nodes or relationships.
+A canceled or failed build publishes no graph. Drop the graph with
+<code>gds.graph.drop</code> or close the connection to release it.</p>
 
 <h3 id="use-stored-community-seeds">Use stored community seeds</h3>
 
@@ -463,8 +611,9 @@ participate in the database transaction.</p>
 
 <p>Call an algorithm with <code>CALL gds.&lt;algorithm&gt;.&lt;mode&gt;(graphName [, configuration])</code>.
 The graph name is a String, and the configuration map normally defaults to
-<code>{}</code>. Use constants or bound parameters. For example, look up a source node
-with <code>MATCH</code> and pass its Integer ID to a pathfinding call.</p>
+<code>{}</code>. Supply arguments as literals or parameters. Read-only calls also accept
+expressions over the incoming row. For pathfinding, use <code>id(node)</code> to pass an
+Integer node ID from a preceding <code>MATCH</code>.</p>
 
 <table>
 <thead>
@@ -1247,22 +1396,13 @@ the similarity scores.</p>
 </code></pre>
 </div>
 
-<p>Find Ada's and Sam's node IDs.</p>
+<p>Match Ada and Sam and pass their IDs to weighted Dijkstra. The stored
+similarity score is the cost of the direct path from Ada to Sam.</p>
 
 <div class="pdoc-code codehilite">
-<pre><span></span><code><span class="k">MATCH</span><span class="w"> </span><span class="p">(</span><span class="n">person</span><span class="p">:</span><span class="n">Person</span><span class="p">)</span>
-<span class="k">WHERE</span><span class="w"> </span><span class="n">person</span><span class="p">.</span><span class="n">name</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="o">[</span><span class="s">'Ada'</span><span class="p">,</span><span class="w"> </span><span class="s">'Sam'</span><span class="o">]</span>
-<span class="k">RETURN</span><span class="w"> </span><span class="n">person</span><span class="p">.</span><span class="n">name</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">id</span><span class="p">(</span><span class="n">person</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">nodeId</span>
-<span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">name</span>
-</code></pre>
-</div>
-
-<p>Pass the two IDs as Integer parameters <code>$adaId</code> and <code>$samId</code>. Weighted Dijkstra
-uses the stored similarity score as the cost of the direct path from Ada to Sam.</p>
-
-<div class="pdoc-code codehilite">
-<pre><span></span><code><span class="k">CALL</span><span class="w"> </span><span class="n">gds</span><span class="p">.</span><span class="n">shortestPath</span><span class="p">.</span><span class="n">dijkstra</span><span class="p">.</span><span class="n">stream</span><span class="p">(</span><span class="s">'stored-neighbors'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
-<span class="w">  </span><span class="n">sourceNode</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">adaId</span><span class="p">,</span><span class="w"> </span><span class="n">targetNodes</span><span class="p">:</span><span class="w"> </span><span class="o">[</span><span class="err">$</span><span class="n">samId</span><span class="o">]</span><span class="p">,</span>
+<pre><span></span><code><span class="k">MATCH</span><span class="w"> </span><span class="p">(</span><span class="n">ada</span><span class="p">:</span><span class="n">Person</span><span class="w"> </span><span class="p">{</span><span class="n">name</span><span class="p">:</span><span class="w"> </span><span class="s">'Ada'</span><span class="p">}),</span><span class="w"> </span><span class="p">(</span><span class="n">sam</span><span class="p">:</span><span class="n">Person</span><span class="w"> </span><span class="p">{</span><span class="n">name</span><span class="p">:</span><span class="w"> </span><span class="s">'Sam'</span><span class="p">})</span>
+<span class="k">CALL</span><span class="w"> </span><span class="n">gds</span><span class="p">.</span><span class="n">shortestPath</span><span class="p">.</span><span class="n">dijkstra</span><span class="p">.</span><span class="n">stream</span><span class="p">(</span><span class="s">'stored-neighbors'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">sourceNode</span><span class="p">:</span><span class="w"> </span><span class="n">id</span><span class="p">(</span><span class="n">ada</span><span class="p">),</span><span class="w"> </span><span class="n">targetNode</span><span class="p">:</span><span class="w"> </span><span class="n">id</span><span class="p">(</span><span class="n">sam</span><span class="p">),</span>
 <span class="w">  </span><span class="n">relationshipTypes</span><span class="p">:</span><span class="w"> </span><span class="o">[</span><span class="s">'SIMILAR_IN_MEMORY'</span><span class="o">]</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipWeightProperty</span><span class="p">:</span><span class="w"> </span><span class="s">'score'</span>
 <span class="p">})</span>
 <span class="k">YIELD</span><span class="w"> </span><span class="n">nodeIds</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span>
@@ -1364,6 +1504,223 @@ uses the stored similarity score as the cost of the direct path from Ada to Sam.
 <code>costs</code> starting at <code>0.0</code> at the source. The paths include virtual relationships
 with an individual Float <code>cost</code>. <code>index</code> is zero-based. Use <code>ORDER BY targetNode</code>
 when consuming multiple destinations in target order.</p>
+
+<h3 id="return-exact-path-relationship-keys">Return exact path relationship keys</h3>
+
+<p>Use <code>velr.gds.shortestPath.dijkstra.stream</code> or
+<code>velr.gds.shortestPath.yens.stream</code> with a
+<a href="#project-exact-relationship-keys">keyed projection</a> or a graph constructed
+with a relationship key column. They accept the corresponding <code>gds.*</code>
+configuration and <a href="#exclude-or-reweight-relationships-for-one-call">per-call relationship edits</a>.
+The keyed streams return <code>index</code>,
+<code>sourceNode</code>, <code>targetNode</code>, <code>totalCost</code>, <code>nodeIds</code>, <code>costs</code>, and
+<code>relationshipKeys</code>. They support both database-backed and application-built
+graphs. Every selected relationship type must carry keys. Use either
+procedure's <code>.estimate</code> variant to estimate managed memory for the same graph
+and configuration.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">CALL</span><span class="w"> </span><span class="n">velr</span><span class="p">.</span><span class="n">gds</span><span class="p">.</span><span class="n">shortestPath</span><span class="p">.</span><span class="n">dijkstra</span><span class="p">.</span><span class="n">stream</span><span class="p">(</span><span class="s">'keyed_transfers'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">sourceNode</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">source</span><span class="p">,</span><span class="w"> </span><span class="n">targetNode</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">target</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipWeightProperty</span><span class="p">:</span><span class="w"> </span><span class="s">'cost'</span>
+<span class="p">})</span>
+<span class="k">YIELD</span><span class="w"> </span><span class="n">nodeIds</span><span class="p">,</span><span class="w"> </span><span class="n">costs</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipKeys</span>
+<span class="k">RETURN</span><span class="w"> </span><span class="n">nodeIds</span><span class="p">,</span><span class="w"> </span><span class="n">costs</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipKeys</span>
+</code></pre>
+</div>
+
+<p>Each key identifies one directed edge, from the node at that position in
+<code>nodeIds</code> to the next node. The same positions in <code>costs</code> give the cumulative
+cost before and after the hop. The key list is empty for a zero-hop path.
+Equal-cost parallel edges can produce Yen paths with identical node and cost
+lists and distinct key lists. The keys remain available when you choose a
+different projected weight alias.</p>
+
+<h3 id="exclude-or-reweight-relationships-for-one-call">Exclude or reweight relationships for one call</h3>
+
+<p>Pass one or both options to the keyed Dijkstra or Yen stream.</p>
+
+<ul>
+<li><code>excludedRelationshipKeys</code> takes a list of exact Integer keys. Each key
+excludes a single directed relationship, including when a parallel edge
+connects the same nodes.</li>
+<li><code>relationshipWeightOverrides</code> takes a list of <code>[key, weight]</code> pairs.
+Supply a signed 64-bit Integer key and a finite nonnegative numeric weight.
+The value replaces the selected relationship weight, or the unit cost if
+you omit <code>relationshipWeightProperty</code>. A selected weight property must
+contain finite nonnegative weights.</li>
+</ul>
+
+<p>Both options default to empty lists. Each edit applies only to the current
+call, including every candidate search in Yen. Reuse the same named graph
+for calls with different edits. A key must be present in the selected graph
+after applying any node label or relationship type filters. Unknown keys,
+duplicate edits, and a key present in both lists raise an error. Both
+procedures' <code>.estimate</code> variants accept these options and include the edit
+workspace in their memory estimate.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">CALL</span><span class="w"> </span><span class="n">velr</span><span class="p">.</span><span class="n">gds</span><span class="p">.</span><span class="n">shortestPath</span><span class="p">.</span><span class="n">dijkstra</span><span class="p">.</span><span class="n">stream</span><span class="p">(</span><span class="s">'keyed_transfers'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">sourceNode</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">source</span><span class="p">,</span>
+<span class="w">  </span><span class="n">targetNode</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">target</span><span class="p">,</span>
+<span class="w">  </span><span class="n">relationshipWeightProperty</span><span class="p">:</span><span class="w"> </span><span class="s">'cost'</span><span class="p">,</span>
+<span class="w">  </span><span class="n">excludedRelationshipKeys</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">excludedKeys</span><span class="p">,</span>
+<span class="w">  </span><span class="n">relationshipWeightOverrides</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">overrides</span>
+<span class="p">})</span>
+<span class="k">YIELD</span><span class="w"> </span><span class="n">totalCost</span><span class="p">,</span><span class="w"> </span><span class="n">costs</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipKeys</span>
+<span class="k">RETURN</span><span class="w"> </span><span class="n">totalCost</span><span class="p">,</span><span class="w"> </span><span class="n">costs</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipKeys</span>
+</code></pre>
+</div>
+
+<h3 id="exclude-consecutive-relationships">Exclude consecutive relationships</h3>
+
+<p>Pass <code>excludedRelationshipTransitions</code> to
+<code>velr.gds.shortestPath.dijkstra.stream</code> to exclude ordered pairs of
+consecutive relationships for one call. Each entry is
+<code>[incomingKey, outgoingKey]</code> using exact signed 64-bit Integer keys. The first
+relationship must end where the second starts. Both keys must belong to
+the selected graph after label and relationship type filters. Unknown keys,
+pairs that do not join, and duplicate pairs raise an error. The default is
+an empty list.</p>
+
+<p>The outgoing relationship can still be used from a different arrival, or
+as the first relationship of a path. A path can revisit a projected node
+through a different arrival when that is the cheapest permitted route.
+Use these pairs together with relationship exclusions and weight overrides
+on the same projection. An exclusion of either relationship also makes its
+pair unusable.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">CALL</span><span class="w"> </span><span class="n">velr</span><span class="p">.</span><span class="n">gds</span><span class="p">.</span><span class="n">shortestPath</span><span class="p">.</span><span class="n">dijkstra</span><span class="p">.</span><span class="n">stream</span><span class="p">(</span><span class="err">$</span><span class="n">graph</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">sourceNode</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">source</span><span class="p">,</span>
+<span class="w">  </span><span class="n">targetNodes</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">targets</span><span class="p">,</span>
+<span class="w">  </span><span class="n">relationshipWeightProperty</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">weight</span><span class="p">,</span>
+<span class="w">  </span><span class="n">excludedRelationshipKeys</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">excludedKeys</span><span class="p">,</span>
+<span class="w">  </span><span class="n">excludedRelationshipTransitions</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">blockedPairs</span>
+<span class="p">})</span>
+<span class="k">YIELD</span><span class="w"> </span><span class="n">targetNode</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipKeys</span>
+<span class="k">RETURN</span><span class="w"> </span><span class="n">targetNode</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipKeys</span>
+</code></pre>
+</div>
+
+<h3 id="choose-a-canonical-shortest-path">Choose a canonical shortest path</h3>
+
+<p>Set <code>canonicalTieBreaking: true</code> on keyed Dijkstra when the exact links
+matter among paths with the same minimum cost. Path ordering compares
+total Float cost, then the path prefixes before the final relationship
+using this same rule, then the final signed relationship key. The zero-hop
+path comes first among paths of cost zero. Cost comparisons are exact
+Float comparisons, with no tolerance. The setting defaults to <code>false</code>.</p>
+
+<p>With the same endpoints, projection, filters, and effective weights,
+adding relationship or transition exclusions preserves the canonical path
+if it is still permitted. This works for individual and grouped targets.
+Both options are available on the keyed Dijkstra <code>.estimate</code> procedure,
+which includes the search states and a bound for the returned paths. The
+search can use compact workspace indices on 32-bit projections when the
+relationships and additional arrival states fit that width. Relationship
+keys retain their signed 64-bit precision.</p>
+
+<h3 id="batch-path-requests-across-scenarios">Batch path requests across scenarios</h3>
+
+<p>Use <code>velr.gds.shortestPath.dijkstra.batch.stream</code> when several scenarios
+share a keyed directed projection, filters, and effective weights. Each
+scenario map supplies a unique nonempty String <code>id</code>, a <code>requests</code> list, and optional
+<code>excludedRelationshipKeys</code> and <code>excludedRelationshipTransitions</code> lists.
+Each request supplies a <code>sourceNode</code> and one or more <code>targetNodes</code>.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">CALL</span><span class="w"> </span><span class="n">velr</span><span class="p">.</span><span class="n">gds</span><span class="p">.</span><span class="n">shortestPath</span><span class="p">.</span><span class="n">dijkstra</span><span class="p">.</span><span class="n">batch</span><span class="p">.</span><span class="n">stream</span><span class="p">(</span><span class="err">$</span><span class="n">graph</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">relationshipWeightProperty</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">weight</span><span class="p">,</span>
+<span class="w">  </span><span class="n">scenarios</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">scenarios</span>
+<span class="p">})</span>
+<span class="k">YIELD</span><span class="w"> </span><span class="n">scenarioId</span><span class="p">,</span><span class="w"> </span><span class="n">index</span><span class="p">,</span><span class="w"> </span><span class="n">sourceNode</span><span class="p">,</span><span class="w"> </span><span class="n">targetNode</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipKeys</span>
+<span class="k">RETURN</span><span class="w"> </span><span class="n">scenarioId</span><span class="p">,</span><span class="w"> </span><span class="n">index</span><span class="p">,</span><span class="w"> </span><span class="n">sourceNode</span><span class="p">,</span><span class="w"> </span><span class="n">targetNode</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipKeys</span>
+<span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">scenarioId</span><span class="p">,</span><span class="w"> </span><span class="n">sourceNode</span><span class="p">,</span><span class="w"> </span><span class="n">index</span>
+</code></pre>
+</div>
+
+<p>For example, bind <code>$scenarios</code> to the following list.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code>[
+  {id: 'base', requests: [{sourceNode: 1, targetNodes: [2, 3]}]},
+  {id: 'restricted', excludedRelationshipTransitions: [[101, 102]],
+   requests: [{sourceNode: 1, targetNodes: [2, 3]}]}
+]
+</code></pre>
+</div>
+
+<p>The batch uses canonical tie-breaking. It can reuse a path from a scenario
+with fewer exclusions if the path survives every additional edge and
+transition exclusion. A target that was unreachable stays unreachable
+after adding exclusions. The procedure groups the remaining targets by
+source and searches them together. It evaluates weaker exclusion sets first
+regardless of input order. Reuse is scoped to the batch call.</p>
+
+<p>The batch validates every scenario against the selected graph. The optional
+<code>nodeLabels</code>, <code>relationshipTypes</code>, <code>relationshipWeightProperty</code>, and
+<code>relationshipWeightOverrides</code> settings apply to the entire batch. Submit a
+separate batch for a different weight profile. Scenario maps default to
+empty exclusion lists. Repeated requests for a source merge into one group
+and duplicate targets yield a single row. Each reachable path includes its
+<code>scenarioId</code> and an <code>index</code> starting at zero within its scenario and source.
+Unreachable targets yield no row. You can also yield <code>nodeIds</code> and <code>costs</code>.
+The batch retains its results within the GDS memory budget.</p>
+
+<h4 id="run-independent-searches-with-unwind">Run independent searches with UNWIND</h4>
+
+<p>Reuse one keyed projection and pass a list of scenario maps to <code>UNWIND</code>.
+Give each scenario an <code>id</code>, its two edit lists, and a <code>requests</code> list.
+Each request has a <code>source</code> and a list of <code>targets</code>. Group targets that share
+a source and scenario so Dijkstra can reach them in one search. Use an empty
+list for either kind of edit when no edits of that kind apply.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">UNWIND</span><span class="w"> </span><span class="err">$</span><span class="n">scenarios</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">scenario</span>
+<span class="k">UNWIND</span><span class="w"> </span><span class="n">scenario</span><span class="p">.</span><span class="n">requests</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">request</span>
+<span class="k">CALL</span><span class="w"> </span><span class="n">velr</span><span class="p">.</span><span class="n">gds</span><span class="p">.</span><span class="n">shortestPath</span><span class="p">.</span><span class="n">dijkstra</span><span class="p">.</span><span class="n">stream</span><span class="p">(</span><span class="err">$</span><span class="n">graph</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">sourceNode</span><span class="p">:</span><span class="w"> </span><span class="n">request</span><span class="p">.</span><span class="n">source</span><span class="p">,</span>
+<span class="w">  </span><span class="n">targetNodes</span><span class="p">:</span><span class="w"> </span><span class="n">request</span><span class="p">.</span><span class="n">targets</span><span class="p">,</span>
+<span class="w">  </span><span class="n">relationshipWeightProperty</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">weight</span><span class="p">,</span>
+<span class="w">  </span><span class="n">excludedRelationshipKeys</span><span class="p">:</span><span class="w"> </span><span class="n">scenario</span><span class="p">.</span><span class="n">excludedRelationshipKeys</span><span class="p">,</span>
+<span class="w">  </span><span class="n">relationshipWeightOverrides</span><span class="p">:</span><span class="w"> </span><span class="n">scenario</span><span class="p">.</span><span class="n">relationshipWeightOverrides</span>
+<span class="p">})</span>
+<span class="k">YIELD</span><span class="w"> </span><span class="n">targetNode</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipKeys</span>
+<span class="k">RETURN</span><span class="w"> </span><span class="n">scenario</span><span class="p">.</span><span class="n">id</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">scenarioId</span><span class="p">,</span><span class="w"> </span><span class="n">request</span><span class="p">.</span><span class="n">source</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">sourceNode</span><span class="p">,</span>
+<span class="w">       </span><span class="n">targetNode</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span><span class="p">,</span><span class="w"> </span><span class="n">relationshipKeys</span>
+<span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">scenarioId</span><span class="p">,</span><span class="w"> </span><span class="n">sourceNode</span><span class="p">,</span><span class="w"> </span><span class="n">targetNode</span>
+</code></pre>
+</div>
+
+<p>Unreachable targets yield no row. Match results back to the requested
+targets using the scenario, source, and target IDs. An <code>.estimate</code> call
+reports memory for one source group. If a batch reaches the GDS memory limit,
+split its requests across statements on the same projection.</p>
+
+<h4 id="reuse-shortest-paths-after-adding-exclusions">Reuse shortest paths after adding exclusions</h4>
+
+<p>When two scenarios use the same unchanged projection, orientation, filters,
+and weights, a shortest path from the less restrictive scenario remains
+optimal if it avoids every newly excluded relationship and every newly
+excluded transition. Use exclusion lists whose keys are known to belong to
+the selected graph. Compare the path's <code>relationshipKeys</code> with the additional
+relationship exclusions, and each consecutive pair of keys with the
+additional transition exclusions. Keep paths and costs that pass both
+checks. Regroup the remaining targets by source and run Dijkstra with all
+the exclusions for the stricter scenario. A target that was already
+unreachable stays unreachable when you add exclusions.</p>
+
+<p>Several paths can have the same minimum cost. Use
+<code>canonicalTieBreaking: true</code> for fresh searches when downstream results
+depend on the selected relationships. With that setting, a surviving
+canonical path can also be reused after adding exclusions. If you recreate
+the stream's <code>index</code>, rank reachable paths within each source group by
+their reversed cumulative cost lists and then by their relationship keys in
+path order. Use lexicographic order, with a shorter list first when it is a
+prefix of the other list. Yen's ranked alternatives require a fresh search.
+Run a fresh search for scenarios that can lower weights or restore
+relationships or transitions, since those edits can create a cheaper path
+anywhere in the graph.</p>
 
 <h3 id="explore-a-graph-depth-first">Explore a graph depth first</h3>
 
@@ -1478,6 +1835,85 @@ target yields no rows. Use <code>ORDER BY index</code> to return the routes in s
 <span class="k">YIELD</span><span class="w"> </span><span class="n">index</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span><span class="p">,</span><span class="w"> </span><span class="n">path</span>
 <span class="k">RETURN</span><span class="w"> </span><span class="n">index</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span><span class="p">,</span><span class="w"> </span><span class="o">[</span><span class="n">station</span><span class="w"> </span><span class="k">IN</span><span class="w"> </span><span class="n">nodes</span><span class="p">(</span><span class="n">path</span><span class="p">)</span><span class="w"> </span><span class="p">|</span><span class="w"> </span><span class="n">station</span><span class="p">.</span><span class="n">code</span><span class="o">]</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">stations</span>
 <span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">index</span>
+</code></pre>
+</div>
+
+<h2 id="bounded-shortest-distances">Bounded shortest distances</h2>
+
+<p>Use <code>velr.gds.shortestDistance.dijkstra.stream</code> to find the minimum cost of
+reaching each node from any of several origins. Reuse a named projection across
+calls with different origins or cost limits.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Option</th>
+  <th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>sourceNodes</code></td>
+  <td>Required nonempty list of exact nonnegative Integer IDs in the selected graph. Repeated IDs count once. An unknown or excluded ID raises an error.</td>
+</tr>
+<tr>
+  <td><code>maxCost</code></td>
+  <td>Required finite, nonnegative Integer or Float cost limit, interpreted as a Float. A node at exactly the limit is included.</td>
+</tr>
+<tr>
+  <td><code>relationshipWeightProperty</code></td>
+  <td>Projected property alias with finite nonnegative weights on the selected relationships. Omit it or pass <code>null</code> for unit edge costs.</td>
+</tr>
+<tr>
+  <td><code>nodeLabels</code>, <code>relationshipTypes</code></td>
+  <td>Optional projection filters. Both default to <code>['*']</code>.</td>
+</tr>
+<tr>
+  <td><code>orientation</code></td>
+  <td><code>'NATURAL'</code> (default) follows the projected direction. <code>'REVERSE'</code> follows the opposite direction. Enable <code>indexInverse</code> at projection time for each selected directed relationship type used in a reverse search.</td>
+</tr>
+</tbody>
+</table>
+
+<p>The stream returns one Integer <code>nodeId</code> and Float <code>totalCost</code> per reached node.
+Each origin starts at <code>0.0</code>. Zero-cost relationships can reach more nodes at
+the limit, including when the limit is zero. The search considers every
+parallel relationship. On an inverse-indexed graph whose projected direction
+follows the stored direction, use <code>orientation: 'REVERSE'</code> to find nodes that
+can reach the origins. The search follows both directions on an undirected
+type. Use <code>ORDER BY</code> if you need a specific result order.</p>
+
+<p>For example, project a road graph with a <code>seconds</code> weight and bind <code>$originIds</code>
+to a list of node IDs. This call finds nodes reachable within 30 seconds of
+any origin.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">CALL</span><span class="w"> </span><span class="n">gds</span><span class="p">.</span><span class="n">graph</span><span class="p">.</span><span class="n">project</span><span class="p">(</span><span class="s">'roads'</span><span class="p">,</span><span class="w"> </span><span class="s">'Junction'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span><span class="n">ROAD</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="n">properties</span><span class="p">:</span><span class="w"> </span><span class="s">'seconds'</span><span class="p">}})</span>
+</code></pre>
+</div>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">CALL</span><span class="w"> </span><span class="n">velr</span><span class="p">.</span><span class="n">gds</span><span class="p">.</span><span class="n">shortestDistance</span><span class="p">.</span><span class="n">dijkstra</span><span class="p">.</span><span class="n">stream</span><span class="p">(</span><span class="s">'roads'</span><span class="p">,</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">sourceNodes</span><span class="p">:</span><span class="w"> </span><span class="err">$</span><span class="n">originIds</span><span class="p">,</span>
+<span class="w">  </span><span class="n">maxCost</span><span class="p">:</span><span class="w"> </span><span class="m">30</span><span class="p">,</span>
+<span class="w">  </span><span class="n">relationshipWeightProperty</span><span class="p">:</span><span class="w"> </span><span class="s">'seconds'</span>
+<span class="p">})</span>
+<span class="k">YIELD</span><span class="w"> </span><span class="n">nodeId</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span>
+<span class="k">RETURN</span><span class="w"> </span><span class="n">nodeId</span><span class="p">,</span><span class="w"> </span><span class="n">totalCost</span>
+</code></pre>
+</div>
+
+<p>With PyArrow installed, Python applications can collect a large result as
+numeric columns using <code>table.to_pyarrow()</code>. Given the open result table from the
+query above, build a lookup by node ID as follows.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="n">columns</span> <span class="o">=</span> <span class="n">table</span><span class="o">.</span><span class="n">to_pyarrow</span><span class="p">()</span>
+<span class="n">distance_by_node</span> <span class="o">=</span> <span class="nb">dict</span><span class="p">(</span><span class="nb">zip</span><span class="p">(</span>
+    <span class="n">columns</span><span class="p">[</span><span class="s2">"nodeId"</span><span class="p">]</span><span class="o">.</span><span class="n">to_pylist</span><span class="p">(),</span>
+    <span class="n">columns</span><span class="p">[</span><span class="s2">"totalCost"</span><span class="p">]</span><span class="o">.</span><span class="n">to_pylist</span><span class="p">(),</span>
+    <span class="n">strict</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<span class="p">))</span>
 </code></pre>
 </div>
 

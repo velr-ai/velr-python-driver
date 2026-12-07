@@ -1473,6 +1473,10 @@ arguments are inherited from <code><a href="#VelrError">VelrError</a></code>.</p
 <p>Invalid Python host arguments can instead raise ordinary <code>TypeError</code> or
 <code>ValueError</code> before execution. Inspect <code><a href="#ParameterError.category">category</a></code> and <code><a href="#ParameterError.detail">detail</a></code> to
 distinguish missing parameters from argument-domain errors.</p>
+
+<p>Index operations report <code>IndexNotFound</code> for a missing name,
+<code>IndexAlreadyExists</code> for a duplicate, or <code>IndexTypeMismatch</code> when an
+existing index has the wrong index family or graph entity kind.</p>
 </div>
 
 
@@ -1827,10 +1831,14 @@ what boundary to retry. This exception does not guarantee safe replay.</p>
     </div>
     <a class="headerlink" href="#HandleStateError"></a>
     
-            <div class="docstring"><p>A handle is closed, on the wrong thread, or already serving an operation.</p>
+            <div class="docstring"><p>An operation requires a different handle or connection state.</p>
 
 <p>Python-generated handle guards have <code>status_code is None</code>. The original
-diagnostic is preserved, and <code><a href="#HandleStateError.detail">detail</a></code> identifies the failed guard.</p>
+diagnostic is preserved, and <code><a href="#HandleStateError.detail">detail</a></code> identifies the failed guard.
+For <code>ActiveTransaction</code>, use the transaction handle for reads and writes.
+Finish the current transaction before starting another or running maintenance.
+For <code>FileBackedDatabaseRequired</code>, open a database with a file path before
+creating or querying the index.</p>
 </div>
 
 
@@ -2903,9 +2911,9 @@ minus one.</p>
     
             <div class="docstring"><p>Return an owned <code><a href="#ExplainPlanMeta">ExplainPlanMeta</a></code> for zero-based <code>plan_idx</code>.</p>
 
-<p>The metadata remains usable after the trace closes. Invalid indexes and
-closed-handle access raise <code><a href="#VelrError">VelrError</a></code>; incompatible index types or negative
-values may instead raise <code>TypeError</code> or <code>OverflowError</code>.</p>
+<p>The metadata remains usable after the trace closes. Non-integer indexes raise
+<code>TypeError</code>, negative indexes raise <code>ValueError</code>, and out-of-range indexes
+raise <code>IndexError</code>. Access through a closed trace raises <code><a href="#VelrError">VelrError</a></code>.</p>
 </div>
 
 
@@ -2922,9 +2930,8 @@ values may instead raise <code>TypeError</code> or <code>OverflowError</code>.</
     
             <div class="docstring"><p>Return the number of steps in the zero-based plan <code>plan_idx</code>.</p>
 
-<p>Use indexes in <code>0..plan_count()-1</code>. Invalid indexes and closed traces raise
-<code><a href="#VelrError">VelrError</a></code>; incompatible or negative index arguments may raise Python
-<code>TypeError</code> or <code>OverflowError</code>.</p>
+<p>Use indexes in <code>0..plan_count()-1</code>. Index validation and lifetime follow
+<code><a href="#ExplainTrace.plan_meta">plan_meta()</a></code>.</p>
 </div>
 
 
@@ -2942,8 +2949,7 @@ values may instead raise <code>TypeError</code> or <code>OverflowError</code>.</
             <div class="docstring"><p>Return owned <code><a href="#ExplainStepMeta">ExplainStepMeta</a></code> for zero-based plan and step indexes.</p>
 
 <p><code>step_idx</code> must be below <code>step_count(plan_idx)</code>. The returned metadata
-survives trace closure. Invalid indexes/closed handles raise <code><a href="#VelrError">VelrError</a></code>;
-negative or incompatible indexes may raise Python range/type errors.</p>
+survives trace closure. Index validation and lifetime follow <code><a href="#ExplainTrace.plan_meta">plan_meta()</a></code>.</p>
 </div>
 
 
@@ -2960,9 +2966,8 @@ negative or incompatible indexes may raise Python range/type errors.</p>
     
             <div class="docstring"><p>Return the statement count for zero-based <code>plan_idx</code> and <code>step_idx</code>.</p>
 
-<p>Both indexes must identify existing entries. Invalid indexes and closed handles
-raise <code><a href="#VelrError">VelrError</a></code>; negative or incompatible indexes may raise Python
-range/type errors.</p>
+<p>Both indexes must identify existing entries. Index validation and lifetime
+follow <code><a href="#ExplainTrace.plan_meta">plan_meta()</a></code>.</p>
 </div>
 
 
@@ -2980,8 +2985,7 @@ range/type errors.</p>
             <div class="docstring"><p>Return owned <code><a href="#ExplainStatementMeta">ExplainStatementMeta</a></code> for zero-based plan, step, and statement indexes.</p>
 
 <p><code>stmt_idx</code> must be below <code>statement_count(plan_idx, step_idx)</code>. The result
-survives trace closure. Invalid indexes and closed handles raise <code><a href="#VelrError">VelrError</a></code>;
-negative or incompatible indexes may raise Python range/type errors.</p>
+survives trace closure. Index validation and lifetime follow <code><a href="#ExplainTrace.plan_meta">plan_meta()</a></code>.</p>
 </div>
 
 
@@ -2998,9 +3002,8 @@ negative or incompatible indexes may raise Python range/type errors.</p>
     
             <div class="docstring"><p>Return the number of diagnostic plan-detail lines for the selected statement.</p>
 
-<p>All three indexes are zero-based and must identify existing entries. Raises
-<code><a href="#VelrError">VelrError</a></code> for invalid indexes or a closed trace; negative or incompatible
-indexes may raise Python range/type errors.</p>
+<p>All three indexes are zero-based and must identify existing entries. Index
+validation and lifetime follow <code><a href="#ExplainTrace.plan_meta">plan_meta()</a></code>.</p>
 </div>
 
 
@@ -3018,8 +3021,8 @@ indexes may raise Python range/type errors.</p>
             <div class="docstring"><p>Return one owned diagnostic string for zero-based plan, step, statement, and detail indexes.</p>
 
 <p><code>detail_idx</code> must be below <code>sqlite_plan_count(plan_idx, step_idx, stmt_idx)</code>.
-The string survives trace closure. Invalid indexes and closed handles raise
-<code><a href="#VelrError">VelrError</a></code>; negative or incompatible indexes may raise Python range/type errors.
+The string survives trace closure. Index validation and lifetime follow
+<code><a href="#ExplainTrace.plan_meta">plan_meta()</a></code>.
 Diagnostic wording is informational and may vary between runtime versions.</p>
 </div>
 
@@ -3037,9 +3040,8 @@ Diagnostic wording is informational and may vary between runtime versions.</p>
     
             <div class="docstring"><p>Return all owned diagnostic strings for the selected statement in detail order.</p>
 
-<p>Indexes are zero-based. The returned list survives trace closure. Invalid
-indexes and closed handles raise <code><a href="#VelrError">VelrError</a></code>; negative or incompatible index
-arguments may raise Python range/type errors.</p>
+<p>Indexes are zero-based. The returned list survives trace closure. Index
+validation and lifetime follow <code><a href="#ExplainTrace.plan_meta">plan_meta()</a></code>.</p>
 </div>
 
 
@@ -3267,9 +3269,8 @@ connection. This option is available on <code><a href="#Velr.open">open()</a></c
 <li><strong>and explicitly migrate through a writable connection before graph queries or</strong></li>
 <li><strong>transactions. Use <code><a href="#Velr.current_schema_version">current_schema_version()</a></code> rather than assuming a version.</strong></li>
 <li><strong>Database, schema, and extension loading failures raise <code><a href="#VelrError">VelrError</a></code>.</strong></li>
-<li><strong>Invalid Python path objects can raise standard errors such as</strong></li>
-<li><strong><code>AttributeError</code> when not encodable. Invalid Unicode raises</strong></li>
-<li><strong><code>UnicodeEncodeError</code>. Paths must not contain NUL.</strong></li>
+<li><strong>A path of the wrong type raises <code>TypeError</code>. Invalid UTF-8 text or a</strong></li>
+<li><strong>NUL in the path raises <code>ValueError</code>.</strong></li>
 </ul>
 </div>
 
@@ -3305,8 +3306,9 @@ database creation (Velr 0.2.62 or newer).</p>
 
 <p>Invalid, empty, or NUL-containing names, more than one name, unsupported
 runtime features, and creation failures raise <code><a href="#VelrError">VelrError</a></code>. A string passed
-in place of a sequence, or a non-string item, raises <code>TypeError</code>. Invalid
-path objects and Unicode may raise standard Python exceptions.</p>
+in place of a sequence, a non-string item, or a path of the wrong type
+raises <code>TypeError</code>. Invalid UTF-8 text or a NUL in the path raises
+<code>ValueError</code>.</p>
 </div>
 
 
@@ -3353,9 +3355,8 @@ or transactions; reopen read-only connections after migration.</p>
 
 <p>Returns a caller-owned <code><a href="#Velr">Velr</a></code> connection. Close it or use a context manager.
 Missing files, unsupported formats, or open failures raise <code><a href="#VelrError">VelrError</a></code>.
-Unsupported path objects can raise standard errors such as <code>AttributeError</code>;
-invalid Unicode raises <code>UnicodeEncodeError</code>. NUL-containing paths are
-unsupported and are not validated by this method before opening.</p>
+A path of the wrong type raises <code>TypeError</code>. Invalid UTF-8 text or a
+NUL in the path raises <code>ValueError</code>.</p>
 </div>
 
 
@@ -3511,8 +3512,8 @@ has pending transaction updates, commit or roll back before searching it.
 <code>indexConfig</code> also carries vector dimensions, metric, cache policy,
 optional embedder fingerprint metadata, and HNSW tuning keys.</p>
 
-<p>Stored-vector indexes, such as <code>CREATE VECTOR INDEX ... ON
-(n.embedding)</code>, do not use a registered embedder. They index the
+<p>Stored-vector indexes, such as ``CREATE VECTOR INDEX ... ON
+(n.embedding)``, do not use a registered embedder. They index the
 vector/list property directly and vector queries pass a numeric
 vector/list.</p>
 
@@ -3582,16 +3583,14 @@ from another thread. The call that observes the stop raises
 <h6 id="raises">Raises</h6>
 
 <ul>
-<li><strong>TypeError</strong>: If the row cap is not an <code>int</code> or <code>None</code>, <code>params</code> is not a
-mapping or <code>None</code>, a parameter value has an unsupported type,
-<code>timeout</code> is not a number or <code>None</code>, or <code>cancellation</code> is not
-a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
-<li><strong>ValueError</strong>: If <code>max_result_rows</code> is negative, a parameter name is empty or
-starts with <code>$</code>, an integer is outside the Cypher <code>INTEGER</code>
-range, a float is not finite, nesting exceeds the supported limit,
-or <code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
-<li><strong>OverflowError</strong>: If the row cap exceeds <code>2**64 - 1</code> on supported 64-bit platforms.</li>
-<li><strong>AttributeError, UnicodeError</strong>: If query text cannot be encoded as UTF-8; pass a Unicode <code>str</code>.</li>
+<li><strong>TypeError</strong>: If <code>cypher</code> is not a string, the row cap is not an <code>int</code> or
+<code>None</code>, <code>params</code> is not a mapping or <code>None</code>, a parameter value
+has an unsupported type, <code>timeout</code> is not a number or <code>None</code>,
+or <code>cancellation</code> is not a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
+<li><strong>ValueError</strong>: If <code>cypher</code> contains NUL, query or parameter text is not valid UTF-8,
+a row cap is out of range, a parameter name is empty or starts with
+<code>$</code>, a number or nesting level exceeds the supported range, or
+<code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
 <li><strong>VelrError</strong>: If the runtime reports a query error or does not expose the
 query-options/parameter support required for requested row caps, parameters,
 deadlines, or cancellation.</li>
@@ -3672,16 +3671,14 @@ from another thread. The call that observes the stop raises
 <h6 id="raises">Raises</h6>
 
 <ul>
-<li><strong>TypeError</strong>: If the row cap is not an <code>int</code> or <code>None</code>, <code>params</code> is not a
-mapping or <code>None</code>, a parameter value has an unsupported type,
-<code>timeout</code> is not a number or <code>None</code>, or <code>cancellation</code> is not
-a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
-<li><strong>ValueError</strong>: If <code>max_result_rows</code> is negative, a parameter name is empty or
-starts with <code>$</code>, an integer is outside the Cypher <code>INTEGER</code>
-range, a float is not finite, nesting exceeds the supported limit,
-or <code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
-<li><strong>OverflowError</strong>: If the row cap exceeds <code>2**64 - 1</code> on supported 64-bit platforms.</li>
-<li><strong>AttributeError, UnicodeError</strong>: If query text cannot be encoded as UTF-8; pass a Unicode <code>str</code>.</li>
+<li><strong>TypeError</strong>: If <code>cypher</code> is not a string, the row cap is not an <code>int</code> or
+<code>None</code>, <code>params</code> is not a mapping or <code>None</code>, a parameter value
+has an unsupported type, <code>timeout</code> is not a number or <code>None</code>,
+or <code>cancellation</code> is not a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
+<li><strong>ValueError</strong>: If <code>cypher</code> contains NUL, query or parameter text is not valid UTF-8,
+a row cap is out of range, a parameter name is empty or starts with
+<code>$</code>, a number or nesting level exceeds the supported range, or
+<code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
 <li><strong>VelrError</strong>: If the connection is closed, the runtime reports a query error, or
 the runtime does not expose the query-options/parameter support
 required for requested row caps, parameters, deadlines, or cancellation.</li>
@@ -3741,16 +3738,14 @@ from another thread. The call that observes the stop raises
 <h6 id="raises">Raises</h6>
 
 <ul>
-<li><strong>TypeError</strong>: If the row cap is not an <code>int</code> or <code>None</code>, <code>params</code> is not a
-mapping or <code>None</code>, a parameter value has an unsupported type,
-<code>timeout</code> is not a number or <code>None</code>, or <code>cancellation</code> is not
-a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
-<li><strong>ValueError</strong>: If <code>max_result_rows</code> is negative, a parameter name is empty or
-starts with <code>$</code>, an integer is outside the Cypher <code>INTEGER</code>
-range, a float is not finite, nesting exceeds the supported limit,
-or <code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
-<li><strong>OverflowError</strong>: If the row cap exceeds <code>2**64 - 1</code> on supported 64-bit platforms.</li>
-<li><strong>AttributeError, UnicodeError</strong>: If query text cannot be encoded as UTF-8; pass a Unicode <code>str</code>.</li>
+<li><strong>TypeError</strong>: If <code>cypher</code> is not a string, the row cap is not an <code>int</code> or
+<code>None</code>, <code>params</code> is not a mapping or <code>None</code>, a parameter value
+has an unsupported type, <code>timeout</code> is not a number or <code>None</code>,
+or <code>cancellation</code> is not a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
+<li><strong>ValueError</strong>: If <code>cypher</code> contains NUL, query or parameter text is not valid UTF-8,
+a row cap is out of range, a parameter name is empty or starts with
+<code>$</code>, a number or nesting level exceeds the supported range, or
+<code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
 <li><strong>VelrError</strong>: If the connection is closed, the query produces zero or multiple
 result tables, the runtime reports a query error, or the runtime
 does not expose the query-options/parameter support required for a
@@ -3779,8 +3774,8 @@ use a context manager. Closing the parent closes the trace. Copied snapshots,
 metadata, and compact strings/bytes remain usable afterward.</p>
 
 <p>Query/runtime failures and closed, busy, or wrong-thread handles raise
-<code><a href="#VelrError">VelrError</a></code>. Unsupported text objects or encoding failures can raise
-standard Python exceptions such as <code>AttributeError</code> or <code>UnicodeEncodeError</code>.</p>
+<code><a href="#VelrError">VelrError</a></code>. A non-string <code>cypher</code> raises <code>TypeError</code>. Invalid UTF-8
+text or a NUL in <code>cypher</code> raises <code>ValueError</code>.</p>
 </div>
 
 
@@ -3805,8 +3800,8 @@ use a context manager. Closing the parent closes the trace. Copied snapshots,
 metadata, and compact strings/bytes remain usable afterward.</p>
 
 <p>Query/runtime failures and closed, busy, or wrong-thread handles raise
-<code><a href="#VelrError">VelrError</a></code>. Unsupported text objects or encoding failures can raise
-standard Python exceptions such as <code>AttributeError</code> or <code>UnicodeEncodeError</code>.</p>
+<code><a href="#VelrError">VelrError</a></code>. A non-string <code>cypher</code> raises <code>TypeError</code>. Invalid UTF-8
+text or a NUL in <code>cypher</code> raises <code>ValueError</code>.</p>
 </div>
 
 
@@ -3899,7 +3894,7 @@ tables of a script are consumed and discarded; all statements still execute.</p>
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">to_pandas</span><span class="signature pdoc-code condensed">(<span class="param"><span class="bp">self</span>, </span><span class="param"><span class="n">cypher</span><span class="p">:</span> <span class="nb">str</span>, </span><span class="param"><span class="o">**</span><span class="n">kwargs</span></span><span class="return-annotation">):</span></span>
+        <span class="name">to_pandas</span><span class="signature pdoc-code condensed">(<span class="param"><span class="bp">self</span>, </span><span class="param"><span class="n">cypher</span><span class="p">:</span> <span class="nb">str</span>, </span><span class="param"><span class="o">*</span>, </span><span class="param"><span class="n">dtype_backend</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="s1">'numpy_nullable'</span></span><span class="return-annotation">):</span></span>
 
         
     </div>
@@ -3910,7 +3905,7 @@ tables of a script are consumed and discarded; all statements still execute.</p>
 <p>Requires pandas and PyArrow. No result table produces an empty DataFrame.
 <code>dtype_backend</code> defaults to <code>"numpy_nullable"</code> and is passed to
 <code>DataFrame.convert_dtypes</code> when supported; use <code>None</code> to skip conversion.
-Other keyword arguments raise <code><a href="#VelrError">VelrError</a></code>. The returned DataFrame does not
+Other keyword arguments raise <code>TypeError</code>. The returned DataFrame does not
 require an open database handle. Query failures raise <code><a href="#VelrError">VelrError</a></code>; missing optional packages and dataframe
 conversion errors propagate as standard Python exceptions.</p>
 
@@ -3967,16 +3962,16 @@ Conversion follows <code><a href="#Table.to_pyarrow">Table.to_pyarrow</a></code>
 <code>UNWIND BIND('_people') AS row RETURN row.name</code>. <code>columns</code> accepts a
 <code>pyarrow.Table</code>, <code>RecordBatch</code>, a mapping of names to <code>Array</code> or
 <code>ChunkedArray</code> objects, or a sequence of <code>(name, array)</code> pairs. Requires
-PyArrow. Use NUL-free <code>str</code> for <code>logical</code> and string column names.
-All columns must have equal total row counts; each chunked column must
+PyArrow. Use a nonempty NUL-free <code>str</code> for <code>logical</code> and unique string
+column names. All columns must have equal total row counts. Each chunked column must
 contain at least one chunk. Binding makes input available to queries; it
 does not insert graph nodes or relationships. Returns <code>None</code>. Imported
 data stays available without retaining the original Python references,
 but treat its underlying arrays as immutable while bound.</p>
 
-<p>Unsupported input shapes, column values/layouts, closed/busy connections,
-and database failures raise <code><a href="#VelrError">VelrError</a></code>. Missing PyArrow raises
-<code>ImportError</code>; encoding and Arrow conversion errors can also propagate.</p>
+<p>Invalid argument types raise <code>TypeError</code>. Empty columns, duplicate names,
+unequal row counts, and invalid text raise <code>ValueError</code>. Runtime format
+and database failures raise <code><a href="#VelrError">VelrError</a></code>. Missing PyArrow raises <code>ImportError</code>.</p>
 </div>
 
 
@@ -3997,9 +3992,9 @@ and database failures raise <code><a href="#VelrError">VelrError</a></code>. Mis
 <code>bytearray</code>, or <code>memoryview</code>. It need only remain valid during this call.
 Read the data with <code>UNWIND BIND('name') AS row ...</code>; binding alone does not
 write graph data. Use a NUL-free <code>str</code> logical name. IPC streams are not
-accepted. PyArrow is not required. Returns <code>None</code>. Empty/noncontiguous buffers raise
-<code>ValueError</code>; incompatible buffers raise <code>TypeError</code>; invalid IPC or a
-closed connection raises <code><a href="#VelrError">VelrError</a></code>.</p>
+accepted. PyArrow is not required. Returns <code>None</code>. Empty, noncontiguous, or
+incorrectly framed buffers raise <code>ValueError</code>. Incompatible buffers raise
+<code>TypeError</code>. Native decoding or connection failures raise <code><a href="#VelrError">VelrError</a></code>.</p>
 </div>
 
 
@@ -4039,7 +4034,8 @@ set it to <code>True</code> to include it. <code>jsonify_objects=True</code> ser
 object values as JSON strings and stringifies unsupported objects before
 conversion. Set it to <code>False</code> to use PyArrow's conversion directly.
 <code>None</code>/NaN values remain null-like. Non-string dataframe column names
-are converted to strings. <code>schema</code> optionally supplies a <code>pyarrow.Schema</code>
+are converted to strings. Duplicate resulting names raise <code>ValueError</code>.
+A non-DataFrame <code>df</code> raises <code>TypeError</code>. <code>schema</code> optionally supplies a <code>pyarrow.Schema</code>
 with PyArrow's column-selection/type rules. The resulting table follows
 <code><a href="#Velr.bind_arrow">bind_arrow</a></code> lifetime and input-immutability rules. Returns <code>None</code>;
 conversion errors propagate, and binding errors raise <code><a href="#VelrError">VelrError</a></code>. See
@@ -4061,8 +4057,9 @@ conversion errors propagate, and binding errors raise <code><a href="#VelrError"
             <div class="docstring"><p>Bind a Polars DataFrame as a named Cypher input table.</p>
 
 <p>Requires Polars and PyArrow. <code>rechunk=True</code> combines dataframe chunks
-before conversion; the default preserves existing chunks. Returns <code>None</code>.
-Conversion errors propagate; database binding errors raise <code><a href="#VelrError">VelrError</a></code>.
+before conversion. The default preserves existing chunks. Returns <code>None</code>.
+A non-DataFrame <code>df</code> raises <code>TypeError</code>. Conversion errors propagate and
+database binding errors raise <code><a href="#VelrError">VelrError</a></code>.
 See <code><a href="#Velr.bind_arrow">bind_arrow()</a></code> for <code>BIND(...)</code> usage.</p>
 </div>
 
@@ -4083,8 +4080,9 @@ See <code><a href="#Velr.bind_arrow">bind_arrow()</a></code> for <code>BIND(...)
 <p><code>data</code> is a mapping from column names to arrays, or a two-dimensional
 <code>numpy.ndarray</code> with one name per column in <code>names</code>. <code>types</code> optionally
 maps column names to PyArrow types. Requires NumPy and PyArrow. Returns
-<code>None</code>. Unsupported shapes or missing/mismatched names raise <code><a href="#VelrError">VelrError</a></code>;
-array conversion errors and missing-package <code>ImportError</code> propagate.
+<code>None</code>. Invalid argument types or missing names raise <code>TypeError</code>.
+Invalid dimensions or mismatched names raise <code>ValueError</code>. Array conversion
+errors and missing-package <code>ImportError</code> propagate.
 The <code>types</code> mapping casts named columns and leaves other columns inferred.
 Input lifetime/immutability follows <code><a href="#Velr.bind_arrow">bind_arrow</a></code>. See that method for query usage.</p>
 </div>
@@ -4110,8 +4108,9 @@ signed 64-bit int, finite float, str, and nested list/tuple/mapping values
 without PyArrow. Bound records are copied; the input need not remain alive
 or unchanged after the call.</p>
 
-<p>Empty inputs, differing key sets, Arrow-specific values, or any supplied
-<code>types</code> mapping require PyArrow. Inferred Arrow conversion uses the first
+<p>Empty inputs require a nonempty <code>types</code> mapping and PyArrow. Differing key
+sets, Arrow-specific values, or supplying <code>types</code> also require PyArrow.
+Inferred Arrow conversion uses the first
 record's fields; keys appearing only in later records are omitted. A nonempty
 <code>types</code> mapping defines the entire bound Arrow schema, including field
 order: fields absent from it are
@@ -4418,7 +4417,7 @@ Export materializes data and may use memory proportional to the result size.</p>
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">to_pandas</span><span class="signature pdoc-code condensed">(<span class="param"><span class="bp">self</span>, </span><span class="param"><span class="o">**</span><span class="n">kwargs</span></span><span class="return-annotation">):</span></span>
+        <span class="name">to_pandas</span><span class="signature pdoc-code condensed">(<span class="param"><span class="bp">self</span>, </span><span class="param"><span class="o">*</span>, </span><span class="param"><span class="n">dtype_backend</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="s1">'numpy_nullable'</span></span><span class="return-annotation">):</span></span>
 
         
     </div>
@@ -4428,7 +4427,7 @@ Export materializes data and may use memory proportional to the result size.</p>
 
 <p>Requires pandas and PyArrow. <code>dtype_backend</code> defaults to
 <code>"numpy_nullable"</code>; use <code>None</code> to skip dtype conversion. Other keyword
-arguments raise <code><a href="#VelrError">VelrError</a></code>. The returned DataFrame remains usable after
+arguments raise <code>TypeError</code>. The returned DataFrame remains usable after
 the table closes. Export/dependency failures raise <code><a href="#VelrError">VelrError</a></code>; conversion
 errors from pandas or PyArrow propagate. Arrow column conversion follows
 <code><a href="#Table.to_pyarrow">to_pyarrow()</a></code>; structured Cypher values remain JSON strings.</p>
@@ -4708,7 +4707,8 @@ consumption contract as <code><a href="#Table.iter_rows">Table.iter_rows</a></co
 iterator is closed even when <code>fn</code> raises; callback exceptions propagate.
 The table itself remains open. <code>fn</code> runs synchronously; coroutine or
 awaitable return values are not awaited. Fetch failures raise <code><a href="#VelrError">VelrError</a></code>.
-Retained cells survive cursor/table/connection closure.</p>
+Retained cells survive cursor/table/connection closure. A non-callable
+<code>fn</code> raises <code>TypeError</code> before fetching rows.</p>
 </div>
 
 
@@ -4729,7 +4729,8 @@ Retained cells survive cursor/table/connection closure.</p>
 
 <ul>
 <li><strong>map_fn:</strong>: Optional synchronous callable applied to each row before collecting.
-Returned awaitables are retained as list entries and are not awaited.</li>
+Returned awaitables are retained as list entries and are not awaited.
+A non-callable value other than <code>None</code> raises <code>TypeError</code>.</li>
 </ul>
 
 <h6 id="returns">Returns</h6>
@@ -4983,16 +4984,14 @@ from another thread. The call that observes the stop raises
 <h6 id="raises">Raises</h6>
 
 <ul>
-<li><strong>TypeError</strong>: If the row cap is not an <code>int</code> or <code>None</code>, <code>params</code> is not a
-mapping or <code>None</code>, a parameter value has an unsupported type,
-<code>timeout</code> is not a number or <code>None</code>, or <code>cancellation</code> is not
-a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
-<li><strong>ValueError</strong>: If <code>max_result_rows</code> is negative, a parameter name is empty or
-starts with <code>$</code>, an integer is outside the Cypher <code>INTEGER</code>
-range, a float is not finite, nesting exceeds the supported limit,
-or <code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
-<li><strong>OverflowError</strong>: If the row cap exceeds <code>2**64 - 1</code> on supported 64-bit platforms.</li>
-<li><strong>AttributeError, UnicodeError</strong>: If query text cannot be encoded as UTF-8; pass a Unicode <code>str</code>.</li>
+<li><strong>TypeError</strong>: If <code>cypher</code> is not a string, the row cap is not an <code>int</code> or
+<code>None</code>, <code>params</code> is not a mapping or <code>None</code>, a parameter value
+has an unsupported type, <code>timeout</code> is not a number or <code>None</code>,
+or <code>cancellation</code> is not a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
+<li><strong>ValueError</strong>: If <code>cypher</code> contains NUL, query or parameter text is not valid UTF-8,
+a row cap is out of range, a parameter name is empty or starts with
+<code>$</code>, a number or nesting level exceeds the supported range, or
+<code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
 <li><strong>VelrError</strong>: If the transaction is closed, the runtime reports a query error, or
 the runtime does not expose the transaction query-options/parameter
 support required for requested row caps, parameters, deadlines, or cancellation.</li>
@@ -5047,16 +5046,14 @@ from another thread. The call that observes the stop raises
 <h6 id="raises">Raises</h6>
 
 <ul>
-<li><strong>TypeError</strong>: If the row cap is not an <code>int</code> or <code>None</code>, <code>params</code> is not a
-mapping or <code>None</code>, a parameter value has an unsupported type,
-<code>timeout</code> is not a number or <code>None</code>, or <code>cancellation</code> is not
-a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
-<li><strong>ValueError</strong>: If <code>max_result_rows</code> is negative, a parameter name is empty or
-starts with <code>$</code>, an integer is outside the Cypher <code>INTEGER</code>
-range, a float is not finite, nesting exceeds the supported limit,
-or <code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
-<li><strong>OverflowError</strong>: If the row cap exceeds <code>2**64 - 1</code> on supported 64-bit platforms.</li>
-<li><strong>AttributeError, UnicodeError</strong>: If query text cannot be encoded as UTF-8; pass a Unicode <code>str</code>.</li>
+<li><strong>TypeError</strong>: If <code>cypher</code> is not a string, the row cap is not an <code>int</code> or
+<code>None</code>, <code>params</code> is not a mapping or <code>None</code>, a parameter value
+has an unsupported type, <code>timeout</code> is not a number or <code>None</code>,
+or <code>cancellation</code> is not a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
+<li><strong>ValueError</strong>: If <code>cypher</code> contains NUL, query or parameter text is not valid UTF-8,
+a row cap is out of range, a parameter name is empty or starts with
+<code>$</code>, a number or nesting level exceeds the supported range, or
+<code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
 <li><strong>VelrError</strong>: If the transaction is closed, the runtime reports a query error, or
 the runtime does not expose the transaction query-options/parameter
 support required for requested row caps, parameters, deadlines, or cancellation.</li>
@@ -5115,16 +5112,14 @@ from another thread. The call that observes the stop raises
 <h6 id="raises">Raises</h6>
 
 <ul>
-<li><strong>TypeError</strong>: If the row cap is not an <code>int</code> or <code>None</code>, <code>params</code> is not a
-mapping or <code>None</code>, a parameter value has an unsupported type,
-<code>timeout</code> is not a number or <code>None</code>, or <code>cancellation</code> is not
-a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
-<li><strong>ValueError</strong>: If <code>max_result_rows</code> is negative, a parameter name is empty or
-starts with <code>$</code>, an integer is outside the Cypher <code>INTEGER</code>
-range, a float is not finite, nesting exceeds the supported limit,
-or <code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
-<li><strong>OverflowError</strong>: If the row cap exceeds <code>2**64 - 1</code> on supported 64-bit platforms.</li>
-<li><strong>AttributeError, UnicodeError</strong>: If query text cannot be encoded as UTF-8; pass a Unicode <code>str</code>.</li>
+<li><strong>TypeError</strong>: If <code>cypher</code> is not a string, the row cap is not an <code>int</code> or
+<code>None</code>, <code>params</code> is not a mapping or <code>None</code>, a parameter value
+has an unsupported type, <code>timeout</code> is not a number or <code>None</code>,
+or <code>cancellation</code> is not a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
+<li><strong>ValueError</strong>: If <code>cypher</code> contains NUL, query or parameter text is not valid UTF-8,
+a row cap is out of range, a parameter name is empty or starts with
+<code>$</code>, a number or nesting level exceeds the supported range, or
+<code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
 <li><strong>VelrError</strong>: If the transaction is closed, the runtime reports a query error, or
 the runtime does not expose the transaction query-options/parameter
 support required for requested row caps, parameters, deadlines, or cancellation.</li>
@@ -5181,16 +5176,14 @@ from another thread. The call that observes the stop raises
 <h6 id="raises">Raises</h6>
 
 <ul>
-<li><strong>TypeError</strong>: If the row cap is not an <code>int</code> or <code>None</code>, <code>params</code> is not a
-mapping or <code>None</code>, a parameter value has an unsupported type,
-<code>timeout</code> is not a number or <code>None</code>, or <code>cancellation</code> is not
-a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
-<li><strong>ValueError</strong>: If <code>max_result_rows</code> is negative, a parameter name is empty or
-starts with <code>$</code>, an integer is outside the Cypher <code>INTEGER</code>
-range, a float is not finite, nesting exceeds the supported limit,
-or <code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
-<li><strong>OverflowError</strong>: If the row cap exceeds <code>2**64 - 1</code> on supported 64-bit platforms.</li>
-<li><strong>AttributeError, UnicodeError</strong>: If query text cannot be encoded as UTF-8; pass a Unicode <code>str</code>.</li>
+<li><strong>TypeError</strong>: If <code>cypher</code> is not a string, the row cap is not an <code>int</code> or
+<code>None</code>, <code>params</code> is not a mapping or <code>None</code>, a parameter value
+has an unsupported type, <code>timeout</code> is not a number or <code>None</code>,
+or <code>cancellation</code> is not a <code><a href="#CancellationToken">CancellationToken</a></code> or <code>None</code>.</li>
+<li><strong>ValueError</strong>: If <code>cypher</code> contains NUL, query or parameter text is not valid UTF-8,
+a row cap is out of range, a parameter name is empty or starts with
+<code>$</code>, a number or nesting level exceeds the supported range, or
+<code>timeout</code> is negative, nonfinite, or outside the supported range.</li>
 <li><strong>VelrError</strong>: If the transaction is closed, the query produces zero or multiple
 result tables, the runtime reports a query error, or the runtime
 does not expose the transaction query-options/parameter support
@@ -5219,8 +5212,8 @@ use a context manager. Closing the parent closes the trace. Copied snapshots,
 metadata, and compact strings/bytes remain usable afterward.</p>
 
 <p>Query/runtime failures and closed, busy, or wrong-thread handles raise
-<code><a href="#VelrError">VelrError</a></code>. Unsupported text objects or encoding failures can raise
-standard Python exceptions such as <code>AttributeError</code> or <code>UnicodeEncodeError</code>.</p>
+<code><a href="#VelrError">VelrError</a></code>. A non-string <code>cypher</code> raises <code>TypeError</code>. Invalid UTF-8
+text or a NUL in <code>cypher</code> raises <code>ValueError</code>.</p>
 </div>
 
 
@@ -5245,8 +5238,8 @@ use a context manager. Closing the parent closes the trace. Copied snapshots,
 metadata, and compact strings/bytes remain usable afterward.</p>
 
 <p>Query/runtime failures and closed, busy, or wrong-thread handles raise
-<code><a href="#VelrError">VelrError</a></code>. Unsupported text objects or encoding failures can raise
-standard Python exceptions such as <code>AttributeError</code> or <code>UnicodeEncodeError</code>.</p>
+<code><a href="#VelrError">VelrError</a></code>. A non-string <code>cypher</code> raises <code>TypeError</code>. Invalid UTF-8
+text or a NUL in <code>cypher</code> raises <code>ValueError</code>.</p>
 </div>
 
 
@@ -5288,9 +5281,8 @@ Python handle is dropped. Use <code>rollback_to(name)</code> or
 
 <p>The returned handle supports the same success/exception context-manager
 behavior as scoped savepoints. Savepoint failures or a finished transaction
-raise <code><a href="#VelrError">VelrError</a></code>. Names must be unique, nonempty NUL-free strings
-while active; invalid names or duplicate markers raise runtime errors.
-Unsupported Python name objects can raise <code>AttributeError</code> on encoding.
+raise <code><a href="#VelrError">VelrError</a></code>. Names must be unique while active. Non-string names
+raise <code>TypeError</code>. Empty names, NUL, or invalid UTF-8 text raise <code>ValueError</code>.
 Release named savepoints in reverse creation order.</p>
 </div>
 
@@ -5313,7 +5305,8 @@ named savepoints are discarded, and the target named savepoint remains
 active and may be used again.</p>
 
 <p>An unknown name, a finished transaction, or rollback failure raises <code><a href="#VelrError">VelrError</a></code>.
-This returns <code>None</code> and does not commit the outer transaction.</p>
+Name validation follows <code><a href="#VelrTx.savepoint_named">savepoint_named()</a></code>. This returns <code>None</code> and
+does not commit the outer transaction.</p>
 </div>
 
 
@@ -5333,7 +5326,8 @@ This returns <code>None</code> and does not commit the outer transaction.</p>
 <p>The named savepoint must be the most recent active named savepoint.</p>
 
 <p>Returns <code>None</code>. An unknown name, out-of-order release, or a finished
-transaction raises <code><a href="#VelrError">VelrError</a></code>; changes remain part of the outer transaction.</p>
+transaction raises <code><a href="#VelrError">VelrError</a></code>. Name validation follows <code><a href="#VelrTx.savepoint_named">savepoint_named()</a></code>.
+Changes remain part of the outer transaction.</p>
 </div>
 
 
@@ -5439,8 +5433,8 @@ are available only until the transaction ends.</p>
 
 <p>Accepts the nonempty contiguous buffers described by
 <code><a href="#Velr.bind_arrow_ipc">Velr.bind_arrow_ipc()</a></code>; the buffer need only survive this call. Returns
-<code>None</code>. Invalid buffers raise <code>TypeError</code> or <code>ValueError</code>; invalid IPC,
-a finished transaction, or a binding failure raises <code><a href="#VelrError">VelrError</a></code>. PyArrow
+<code>None</code>. Invalid buffers or file framing raise <code>TypeError</code> or <code>ValueError</code>.
+Native decoding or transaction failures raise <code><a href="#VelrError">VelrError</a></code>. PyArrow
 is not required. IPC streams are unsupported, and the logical name must be a
 NUL-free string. Transaction-local bindings end with the transaction.</p>
 </div>
@@ -5519,8 +5513,8 @@ transaction raise <code><a href="#VelrError">VelrError</a></code>.</p>
 
 <p>Input shapes, <code>names</code>, and optional PyArrow <code>types</code> follow
 <code><a href="#Velr.bind_numpy">Velr.bind_numpy()</a></code>. Requires NumPy/PyArrow and returns <code>None</code>. Shape
-validation and binding failures raise <code><a href="#VelrError">VelrError</a></code>; conversion errors
-propagate.</p>
+validation follows <code><a href="#Velr.bind_numpy">Velr.bind_numpy()</a></code>. Binding failures raise
+<code><a href="#VelrError">VelrError</a></code> and conversion errors propagate.</p>
 </div>
 
 
