@@ -70,10 +70,13 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial, wraps
+from itertools import repeat
+from operator import index as _index, is_
 from threading import Lock, RLock, get_ident, local
 from typing import Any, List, NamedTuple, Optional, TYPE_CHECKING
 import json
 import math
+import struct
 import sys
 import warnings
 import weakref
@@ -89,63 +92,105 @@ if TYPE_CHECKING:
     import polars as pl  # type: ignore[import-not-found]
 
 
+_SIZE_T_MAX = (1 << (ffi.sizeof("size_t") * 8)) - 1
+
+
+def _encode_text(value: str, argument: str, *, nonempty: bool = False) -> bytes:
+    """Validate text destined for a NUL-terminated native argument."""
+    if not isinstance(value, str):
+        raise TypeError(f"{argument} must be a string")
+    if nonempty and not value:
+        raise ValueError(f"{argument} must not be empty")
+    if "\x00" in value:
+        raise ValueError(f"{argument} must not contain NUL")
+    try:
+        return str.encode(value, "utf-8")
+    except UnicodeEncodeError as error:
+        raise ValueError(f"{argument} must be valid UTF-8 text") from error
+
+
+def _explain_index(value: int, argument: str) -> int:
+    try:
+        value = _index(value)
+    except TypeError as error:
+        raise TypeError(f"{argument} must be an integer") from error
+    if value < 0:
+        raise ValueError(f"{argument} must be nonnegative")
+    if value > _SIZE_T_MAX:
+        raise IndexError(f"{argument} is out of range")
+    return value
+
+
+def _check_explain_index(status, indices: str) -> None:
+    if status == lib.VELR_EARG:
+        raise IndexError(f"explain trace index out of range ({indices})")
+    _check_noerr(status, f"explain trace lookup failed ({indices})")
+
+
+def _validate_dtype_backend(dtype_backend: str | None) -> None:
+    if dtype_backend is None:
+        return
+    if not isinstance(dtype_backend, str):
+        raise TypeError("dtype_backend must be a string or None")
+    if dtype_backend not in ("numpy_nullable", "pyarrow"):
+        raise ValueError("dtype_backend must be 'numpy_nullable', 'pyarrow', or None")
+
+
 def _ipc_buffer(ipc_bytes):
-    view = memoryview(ipc_bytes)
+    try:
+        view = memoryview(ipc_bytes)
+    except TypeError as error:
+        raise TypeError("ipc_bytes must support the buffer protocol") from error
     if view.nbytes == 0:
-        raise ValueError("Arrow IPC bytes cannot be empty")
+        raise ValueError("ipc_bytes must not be empty")
     if not view.c_contiguous:
-        raise ValueError("Arrow IPC bytes must be contiguous")
+        raise ValueError("ipc_bytes must be contiguous")
+    octets = view.cast("B")
+    if octets.nbytes < 16 or octets[:6] != b"ARROW1" or octets[-6:] != b"ARROW1":
+        raise ValueError("ipc_bytes must contain an Arrow IPC file")
     cbuf = ffi.from_buffer("uint8_t[]", view)
     return cbuf, view.nbytes, view
 
 
-def _normalize_arrow_columns(cols_like):
-    """Normalize supported Arrow-like inputs into ``[(name, column), ...]``.
-
-    Accepted inputs are:
-
-    - ``Mapping[str, pyarrow.Array | pyarrow.ChunkedArray]``
-    - ``Sequence[tuple[str, pyarrow.Array | pyarrow.ChunkedArray]]``
-    - ``pyarrow.RecordBatch``
-    - ``pyarrow.Table``
-
-    Returns
-    -------
-    list[tuple[str, pyarrow.Array | pyarrow.ChunkedArray]]
-        Normalized column name/value pairs.
-
-    Raises
-    ------
-    VelrError
-        If the input shape is not supported.
-    """
+def _normalize_arrow_columns(columns):
+    """Validate Arrow column names, arrays, and row counts before exporting."""
     import pyarrow as pa  # type: ignore
 
-    if hasattr(cols_like, "items"):
-        items = list(cols_like.items())
-        for k, v in items:
-            if not isinstance(v, (pa.Array, pa.ChunkedArray)):
-                raise VelrError(f"Column '{k}' must be a pyarrow.Array or ChunkedArray")
-        return items
+    if isinstance(columns, (pa.RecordBatch, pa.Table)):
+        items = [(field.name, columns.column(i)) for i, field in enumerate(columns.schema)]
+    elif isinstance(columns, Mapping):
+        items = list(columns.items())
+    elif isinstance(columns, Sequence) and not isinstance(columns, (str, bytes, bytearray)):
+        items = list(columns)
+    else:
+        raise TypeError(
+            "columns must be a mapping, a sequence of name/array pairs, "
+            "a pyarrow.RecordBatch, or a pyarrow.Table"
+        )
+    if not items:
+        raise ValueError("columns must contain at least one Arrow column")
 
-    if isinstance(cols_like, (list, tuple)) and cols_like and isinstance(cols_like[0], (list, tuple)):
-        out = []
-        for k, v in cols_like:
-            if not isinstance(v, (pa.Array, pa.ChunkedArray)):
-                raise VelrError(f"Column '{k}' must be a pyarrow.Array or ChunkedArray")
-            out.append((k, v))
-        return out
-
-    if isinstance(cols_like, pa.RecordBatch):
-        return [(f.name, cols_like.column(i)) for i, f in enumerate(cols_like.schema)]
-
-    if isinstance(cols_like, pa.Table):
-        return [(n, cols_like[n]) for n in cols_like.schema.names]
-
-    raise VelrError(
-        "Unsupported columns object; pass {name: pa.Array|pa.ChunkedArray}, "
-        "list[(name, pa.Array|pa.ChunkedArray)], pyarrow.RecordBatch, or pyarrow.Table"
-    )
+    names = set()
+    row_count = None
+    pairs = []
+    for item in items:
+        if not isinstance(item, (tuple, list)) or len(item) != 2:
+            raise TypeError("columns entries must be name/array pairs")
+        name, value = item
+        _encode_text(name, "column name")
+        if name in names:
+            raise ValueError(f"columns must have unique names, duplicate {name!r}")
+        if not isinstance(value, (pa.Array, pa.ChunkedArray)):
+            raise TypeError(f"columns[{name!r}] must be a pyarrow.Array or pyarrow.ChunkedArray")
+        if isinstance(value, pa.ChunkedArray) and value.num_chunks == 0:
+            raise ValueError(f"columns[{name!r}] must contain at least one Arrow chunk")
+        if row_count is None:
+            row_count = len(value)
+        elif len(value) != row_count:
+            raise ValueError("columns must have the same total row count")
+        names.add(name)
+        pairs.append((name, value))
+    return pairs
 
 
 def _pandas_to_arrow_table(
@@ -182,10 +227,14 @@ def _pandas_to_arrow_table(
     import pandas as pd  # type: ignore
     import pyarrow as pa  # type: ignore
 
+    if not isinstance(df, pd.DataFrame):
+        raise TypeError("df must be a pandas.DataFrame")
     work = df.copy(deep=False)
 
     if any(not isinstance(c, str) for c in work.columns):
         work.columns = [str(c) for c in work.columns]
+    if not work.columns.is_unique:
+        raise ValueError("df must have unique column names after converting them to strings")
 
     if jsonify_objects:
         from pandas.api import types as ptypes
@@ -248,6 +297,8 @@ def _polars_to_arrow_table(df: "pl.DataFrame", *, rechunk: bool = False):
     """
     import polars as pl  # type: ignore
 
+    if not isinstance(df, pl.DataFrame):
+        raise TypeError("df must be a polars.DataFrame")
     if rechunk:
         df = df.rechunk()
     return df.to_arrow()
@@ -277,41 +328,64 @@ def _numpy_to_arrow_table(data, *, names: list[str] | None = None, types: dict |
 
     Raises
     ------
-    VelrError
-        If the input shape is not supported.
+    TypeError
+        If the input objects have unsupported types or required column names are missing.
+    ValueError
+        If the input dimensions or column names are invalid.
     """
     import numpy as np  # type: ignore
     import pyarrow as pa  # type: ignore
 
-    if isinstance(data, dict):
+    if types is not None and not isinstance(types, Mapping):
+        raise TypeError("types must be a mapping or None")
+    if isinstance(data, Mapping):
+        if not data:
+            raise ValueError("data must contain at least one column")
         cols = {}
         for name, arr in data.items():
+            _encode_text(name, "data column name")
             dt = types.get(name) if types else None
             cols[name] = pa.array(arr, type=dt) if dt is not None else pa.array(arr)
         return pa.table(cols)
 
-    if isinstance(data, np.ndarray):
-        if data.ndim != 2:
-            raise VelrError("2D numpy.ndarray expected when passing a bare array")
-        if not names:
-            raise VelrError("You must supply 'names=[...]' for a 2D numpy array")
-        if data.shape[1] != len(names):
-            raise VelrError("len(names) must equal array.shape[1]")
-        cols = {}
-        for i, name in enumerate(names):
-            col = data[:, i]
-            dt = types.get(name) if types else None
-            cols[name] = pa.array(col, type=dt) if dt is not None else pa.array(col)
-        return pa.table(cols)
+    if not isinstance(data, np.ndarray):
+        raise TypeError("data must be a mapping or a two-dimensional numpy.ndarray")
+    if data.ndim != 2:
+        raise ValueError("data must be two-dimensional when passing a numpy.ndarray")
+    if not isinstance(names, Sequence) or isinstance(names, (str, bytes, bytearray)):
+        raise TypeError("names must be a sequence of strings when passing a numpy.ndarray")
+    if data.shape[1] != len(names) or not names:
+        raise ValueError("names must supply one name per data column and must not be empty")
+    cols = {}
+    for i, name in enumerate(names):
+        _encode_text(name, f"names[{i}]")
+        if name in cols:
+            raise ValueError(f"names must be unique, duplicate {name!r}")
+        col = data[:, i]
+        dt = types.get(name) if types else None
+        cols[name] = pa.array(col, type=dt) if dt is not None else pa.array(col)
+    return pa.table(cols)
 
-    raise VelrError("Unsupported NumPy input; pass dict[str, ndarray] or a 2D ndarray with names=[]")
+
+def _validate_records(rows, types: dict | None) -> None:
+    if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes, bytearray)):
+        raise TypeError("rows must be a sequence of mapping records")
+    if types is not None and not isinstance(types, Mapping):
+        raise TypeError("types must be a mapping or None")
+    if not rows and not types:
+        raise ValueError("rows must not be empty unless types supplies an Arrow schema")
 
 
 def _records_to_arrow_table(rows, *, types: dict | None = None):
-    """Convert a list of dict records to a PyArrow table."""
+    """Convert mapping records to a PyArrow table."""
+    for i, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            raise TypeError(f"rows[{i}] must be a mapping record")
     import pyarrow as pa  # type: ignore
 
     schema = pa.schema([pa.field(n, t) for n, t in types.items()]) if types else None
+    if not rows:
+        return pa.Table.from_batches([pa.RecordBatch.from_pylist([], schema=schema)])
     return pa.Table.from_pylist(rows, schema=schema)
 
 
@@ -412,13 +486,13 @@ def _try_records_to_scalar_cells(rows):
     return names, cells, name_views, name_backing, text_backing, row_count
 
 
-def _bind_records_scalar(handle, logical: str, rows, *, tx: bool) -> bool:
+def _bind_records_scalar(handle, logical: bytes, rows, *, tx: bool) -> bool:
     packed = _try_records_to_scalar_cells(rows)
     if packed is None:
         return False
     _names, cells, name_views, name_backing, text_backing, row_count = packed
     out_err = ffi.new("char **")
-    logical_c = ffi.new("char[]", logical.encode("utf-8"))
+    logical_c = ffi.new("char[]", logical)
     symbol = "velr_tx_bind_cells" if tx else "velr_bind_cells"
     rc = _runtime_symbol(symbol)(
         handle,
@@ -601,7 +675,7 @@ class _ForeignIPC:
         with pa.BufferReader(buf) as reader:
             return pa.ipc.open_file(reader).read_all()
 
-    def to_pandas(self, *, dtype_backend: str = "numpy_nullable", **kwargs):
+    def to_pandas(self, *, dtype_backend: str | None = "numpy_nullable"):
         """Decode the IPC buffer to a pandas DataFrame.
 
         Parameters
@@ -618,15 +692,11 @@ class _ForeignIPC:
 
         df = tbl.to_pandas()
 
-        backend = kwargs.pop("dtype_backend", dtype_backend)
-        if backend is not None:
+        if dtype_backend is not None:
             try:
-                df = df.convert_dtypes(dtype_backend=backend)
+                df = df.convert_dtypes(dtype_backend=dtype_backend)
             except TypeError:
                 df = df.convert_dtypes()
-
-        if kwargs:
-            raise VelrError(f"Unsupported to_pandas() kwargs: {list(kwargs.keys())}")
 
         return df
 
@@ -679,6 +749,44 @@ class Path:
     """
 
     elements: tuple[dict[str, Any], ...]
+
+
+def _restore_result_paths(row, locations) -> None:
+    for location in locations:
+        parent = row
+        for key in location[:-1]:
+            parent = parent[key]
+        key = location[-1]
+        parent[key] = Path(tuple(parent[key]))
+
+
+def _decode_sparse_result_rows(encoded):
+    rows, locations = json.loads(encoded)
+    for row_index, paths in locations:
+        _restore_result_paths(rows[row_index], paths)
+    return rows
+
+
+def _decode_numeric_result_rows(encoded):
+    if not encoded.startswith(b"\x00"):
+        return _decode_sparse_result_rows(encoded)
+
+    header_size = 17
+    if len(encoded) < header_size:
+        raise VelrError("incomplete numeric result header")
+    row_count, column_count = struct.unpack_from("<QQ", encoded, 1)
+    start = header_size + column_count
+    end = start + row_count * column_count * 8
+    if not row_count or not column_count or end > len(encoded):
+        raise VelrError("invalid numeric result dimensions")
+    types = encoded[header_size:start]
+    if any(code not in b"qd" for code in types):
+        raise VelrError("unknown numeric result column type")
+    packed_rows = struct.iter_unpack("<" + types.decode("ascii"), memoryview(encoded)[start:end])
+    rows = list(map(list, packed_rows))
+    if end < len(encoded):
+        rows.extend(_decode_sparse_result_rows(encoded[end:]))
+    return rows
 
 
 class ErrorPosition(NamedTuple):
@@ -883,6 +991,10 @@ class ParameterError(QueryError):
     Invalid Python host arguments can instead raise ordinary ``TypeError`` or
     ``ValueError`` before execution. Inspect ``category`` and ``detail`` to
     distinguish missing parameters from argument-domain errors.
+
+    Index operations report ``IndexNotFound`` for a missing name,
+    ``IndexAlreadyExists`` for a duplicate, or ``IndexTypeMismatch`` when an
+    existing index has the wrong index family or graph entity kind.
     """
 
 
@@ -933,10 +1045,14 @@ class MigrationRequiredError(VelrError):
 
 
 class HandleStateError(VelrError):
-    """A handle is closed, on the wrong thread, or already serving an operation.
+    """An operation requires a different handle or connection state.
 
     Python-generated handle guards have ``status_code is None``. The original
     diagnostic is preserved, and ``detail`` identifies the failed guard.
+    For ``ActiveTransaction``, use the transaction handle for reads and writes.
+    Finish the current transaction before starting another or running maintenance.
+    For ``FileBackedDatabaseRequired``, open a database with a file path before
+    creating or querying the index.
     """
 
     _category = "HandleState"
@@ -1397,6 +1513,7 @@ def _write_packed_param_cell(
     byte_offsets,
     byte_lens,
     byte_buffer: bytearray,
+    binary_float_lists: bool,
     row_index: int,
     column: str,
 ) -> bool:
@@ -1422,6 +1539,15 @@ def _write_packed_param_cell(
     if isinstance(value, str):
         cell_types[cell_index] = lib.VELR_TEXT
         data = value.encode("utf-8")
+    elif (
+        binary_float_lists
+        and type(value) in (list, tuple)
+        and value
+        and all(map(is_, map(type, value), repeat(float)))
+        and all(map(math.isfinite, value))
+    ):
+        cell_types[cell_index] = 6  # Packed v2 binary64 list.
+        data = struct.pack(f"<{len(value)}d", *value)
     elif isinstance(value, (Mapping, list, tuple)):
         cell_types[cell_index] = lib.VELR_JSON
         data = _json_param_bytes(value)
@@ -1461,6 +1587,8 @@ def _try_set_query_param_packed_row_map_columns(
     columns: Sequence[str],
     preserve_missing: bool,
 ) -> bool:
+    writer_v2 = getattr(lib, "velr_query_params_set_row_map_packed_columns_u8_u32_v2", None)
+    writer = writer_v2 or _runtime_symbol("velr_query_params_set_row_map_packed_columns_u8_u32")
     total_cells = len(rows) * len(columns)
     col_views, col_backing = _column_name_views(columns)
     cell_types = ffi.NULL if total_cells == 0 else ffi.new("uint8_t[]", total_cells)
@@ -1495,6 +1623,7 @@ def _try_set_query_param_packed_row_map_columns(
                 byte_offsets,
                 byte_lens,
                 byte_buffer,
+                writer_v2 is not None,
                 row_index,
                 column,
             ):
@@ -1502,7 +1631,7 @@ def _try_set_query_param_packed_row_map_columns(
 
     bytes_ptr = ffi.NULL if not byte_buffer else ffi.from_buffer("uint8_t[]", byte_buffer)
     out_err = ffi.new("char **")
-    rc = _runtime_symbol("velr_query_params_set_row_map_packed_columns_u8_u32")(
+    rc = writer(
         handle,
         name_view,
         len(rows),
@@ -1692,15 +1821,18 @@ def _query_params(params: Mapping[str, Any] | None, cypher: str | None = None):
     if not params:
         return ffi.NULL
 
-    row_map_hints = _row_map_column_hints_for_cypher(cypher, params)
-    handle = _runtime_symbol("velr_query_params_new")()
-    if handle == ffi.NULL:
-        raise VelrError("velr_query_params_new returned null")
+    handle = ffi.NULL
     try:
+        row_map_hints = _row_map_column_hints_for_cypher(cypher, params)
+        handle = _runtime_symbol("velr_query_params_new")()
+        if handle == ffi.NULL:
+            raise VelrError("velr_query_params_new returned null")
         for name, value in params.items():
             _set_query_param(handle, name, value, row_map_hints.get(name) if row_map_hints else None)
-    except Exception:
-        _runtime_symbol("velr_query_params_free")(handle)
+    except BaseException as error:
+        _free_query_params(handle)
+        if isinstance(error, UnicodeEncodeError):
+            raise ValueError("params names and string values must be valid UTF-8 text") from error
         raise
     return handle
 
@@ -1715,15 +1847,14 @@ def _query_options(
     params: Mapping[str, Any] | None = None,
     cypher: str | None = None,
 ):
+    if max_result_rows is not None:
+        if not isinstance(max_result_rows, int):
+            raise TypeError("max_result_rows must be an int or None")
+        if not 0 <= max_result_rows <= _SIZE_T_MAX:
+            raise ValueError(f"max_result_rows must be between 0 and {_SIZE_T_MAX}")
     params_handle = _query_params(params, cypher)
     if max_result_rows is None and params_handle == ffi.NULL:
         return ffi.NULL, ffi.NULL
-    if max_result_rows is not None and not isinstance(max_result_rows, int):
-        _free_query_params(params_handle)
-        raise TypeError("max_result_rows must be an int or None")
-    if max_result_rows is not None and max_result_rows < 0:
-        _free_query_params(params_handle)
-        raise ValueError("max_result_rows must be >= 0")
 
     opts = ffi.new("velr_query_options *")
     opts.has_max_result_rows = 0 if max_result_rows is None else 1
@@ -1769,8 +1900,8 @@ def _call_query(
     cancellation: CancellationToken | None,
     *outputs,
 ):
+    cypher_utf8 = _encode_text(cypher, "cypher")
     control = _query_control(timeout, cancellation)
-    cypher_utf8 = cypher.encode("utf-8")
     opts, params_handle = _query_options(max_result_rows, params, cypher)
     out_err = ffi.new("char **")
     try:
@@ -2511,14 +2642,15 @@ class ExplainTrace(_NativeHandle):
     def plan_meta(self, plan_idx: int) -> ExplainPlanMeta:
         """Return an owned ``ExplainPlanMeta`` for zero-based ``plan_idx``.
 
-        The metadata remains usable after the trace closes. Invalid indexes and
-        closed-handle access raise ``VelrError``; incompatible index types or negative
-        values may instead raise ``TypeError`` or ``OverflowError``.
+        The metadata remains usable after the trace closes. Non-integer indexes raise
+        ``TypeError``, negative indexes raise ``ValueError``, and out-of-range indexes
+        raise ``IndexError``. Access through a closed trace raises ``VelrError``.
         """
         self._ensure_open()
+        plan_idx = _explain_index(plan_idx, "plan_idx")
         out = ffi.new("velr_explain_plan_meta *")
         rc = self._call_native(lib.velr_explain_trace_plan_meta, self._xp, plan_idx, out)
-        _check_noerr(rc, f"velr_explain_trace_plan_meta failed at plan_idx={plan_idx}")
+        _check_explain_index(rc, f"plan_idx={plan_idx}")
         return ExplainPlanMeta(
             plan_id=_strview_to_string(out.plan_id, "plan_id"),
             cypher=_strview_to_string(out.cypher, "cypher"),
@@ -2528,9 +2660,8 @@ class ExplainTrace(_NativeHandle):
     def step_count(self, plan_idx: int) -> int:
         """Return the number of steps in the zero-based plan ``plan_idx``.
 
-        Use indexes in ``0..plan_count()-1``. Invalid indexes and closed traces raise
-        ``VelrError``; incompatible or negative index arguments may raise Python
-        ``TypeError`` or ``OverflowError``.
+        Use indexes in ``0..plan_count()-1``. Index validation and lifetime follow
+        :meth:`plan_meta`.
         """
         return self.plan_meta(plan_idx).step_count
 
@@ -2538,16 +2669,14 @@ class ExplainTrace(_NativeHandle):
         """Return owned ``ExplainStepMeta`` for zero-based plan and step indexes.
 
         ``step_idx`` must be below ``step_count(plan_idx)``. The returned metadata
-        survives trace closure. Invalid indexes/closed handles raise ``VelrError``;
-        negative or incompatible indexes may raise Python range/type errors.
+        survives trace closure. Index validation and lifetime follow :meth:`plan_meta`.
         """
         self._ensure_open()
+        plan_idx = _explain_index(plan_idx, "plan_idx")
+        step_idx = _explain_index(step_idx, "step_idx")
         out = ffi.new("velr_explain_step_meta *")
         rc = self._call_native(lib.velr_explain_trace_step_meta, self._xp, plan_idx, step_idx, out)
-        _check_noerr(
-            rc,
-            f"velr_explain_trace_step_meta failed at plan_idx={plan_idx}, step_idx={step_idx}",
-        )
+        _check_explain_index(rc, f"plan_idx={plan_idx}, step_idx={step_idx}")
         return ExplainStepMeta(
             step_no=int(out.step_no),
             group_id=_strview_to_string(out.group_id, "group_id"),
@@ -2562,9 +2691,8 @@ class ExplainTrace(_NativeHandle):
     def statement_count(self, plan_idx: int, step_idx: int) -> int:
         """Return the statement count for zero-based ``plan_idx`` and ``step_idx``.
 
-        Both indexes must identify existing entries. Invalid indexes and closed handles
-        raise ``VelrError``; negative or incompatible indexes may raise Python
-        range/type errors.
+        Both indexes must identify existing entries. Index validation and lifetime
+        follow :meth:`plan_meta`.
         """
         return self.step_meta(plan_idx, step_idx).statement_count
 
@@ -2572,19 +2700,17 @@ class ExplainTrace(_NativeHandle):
         """Return owned ``ExplainStatementMeta`` for zero-based plan, step, and statement indexes.
 
         ``stmt_idx`` must be below ``statement_count(plan_idx, step_idx)``. The result
-        survives trace closure. Invalid indexes and closed handles raise ``VelrError``;
-        negative or incompatible indexes may raise Python range/type errors.
+        survives trace closure. Index validation and lifetime follow :meth:`plan_meta`.
         """
         self._ensure_open()
+        plan_idx = _explain_index(plan_idx, "plan_idx")
+        step_idx = _explain_index(step_idx, "step_idx")
+        stmt_idx = _explain_index(stmt_idx, "stmt_idx")
         out = ffi.new("velr_explain_stmt_meta *")
         rc = self._call_native(
             lib.velr_explain_trace_statement_meta, self._xp, plan_idx, step_idx, stmt_idx, out,
         )
-        _check_noerr(
-            rc,
-            "velr_explain_trace_statement_meta failed at "
-            f"plan_idx={plan_idx}, step_idx={step_idx}, stmt_idx={stmt_idx}",
-        )
+        _check_explain_index(rc, f"plan_idx={plan_idx}, step_idx={step_idx}, stmt_idx={stmt_idx}")
         return ExplainStatementMeta(
             stmt_id=_strview_to_string(out.stmt_id, "stmt_id"),
             kind=_strview_to_string(out.kind, "kind"),
@@ -2596,9 +2722,8 @@ class ExplainTrace(_NativeHandle):
     def sqlite_plan_count(self, plan_idx: int, step_idx: int, stmt_idx: int) -> int:
         """Return the number of diagnostic plan-detail lines for the selected statement.
 
-        All three indexes are zero-based and must identify existing entries. Raises
-        ``VelrError`` for invalid indexes or a closed trace; negative or incompatible
-        indexes may raise Python range/type errors.
+        All three indexes are zero-based and must identify existing entries. Index
+        validation and lifetime follow :meth:`plan_meta`.
         """
         return self.statement_meta(plan_idx, step_idx, stmt_idx).sqlite_plan_count
 
@@ -2612,11 +2737,15 @@ class ExplainTrace(_NativeHandle):
         """Return one owned diagnostic string for zero-based plan, step, statement, and detail indexes.
 
         ``detail_idx`` must be below ``sqlite_plan_count(plan_idx, step_idx, stmt_idx)``.
-        The string survives trace closure. Invalid indexes and closed handles raise
-        ``VelrError``; negative or incompatible indexes may raise Python range/type errors.
+        The string survives trace closure. Index validation and lifetime follow
+        :meth:`plan_meta`.
         Diagnostic wording is informational and may vary between runtime versions.
         """
         self._ensure_open()
+        plan_idx = _explain_index(plan_idx, "plan_idx")
+        step_idx = _explain_index(step_idx, "step_idx")
+        stmt_idx = _explain_index(stmt_idx, "stmt_idx")
+        detail_idx = _explain_index(detail_idx, "detail_idx")
         out = ffi.new("velr_strview *")
         rc = self._call_native(
             lib.velr_explain_trace_sqlite_plan_detail,
@@ -2627,19 +2756,16 @@ class ExplainTrace(_NativeHandle):
             detail_idx,
             out,
         )
-        _check_noerr(
-            rc,
-            "velr_explain_trace_sqlite_plan_detail failed at "
-            f"plan_idx={plan_idx}, step_idx={step_idx}, stmt_idx={stmt_idx}, detail_idx={detail_idx}",
+        _check_explain_index(
+            rc, f"plan_idx={plan_idx}, step_idx={step_idx}, stmt_idx={stmt_idx}, detail_idx={detail_idx}",
         )
         return _strview_to_string(out[0], "sqlite_plan_detail")
 
     def sqlite_plan_details(self, plan_idx: int, step_idx: int, stmt_idx: int) -> list[str]:
         """Return all owned diagnostic strings for the selected statement in detail order.
 
-        Indexes are zero-based. The returned list survives trace closure. Invalid
-        indexes and closed handles raise ``VelrError``; negative or incompatible index
-        arguments may raise Python range/type errors.
+        Indexes are zero-based. The returned list survives trace closure. Index
+        validation and lifetime follow :meth:`plan_meta`.
         """
         n = self.sqlite_plan_count(plan_idx, step_idx, stmt_idx)
         return [self.sqlite_plan_detail(plan_idx, step_idx, stmt_idx, i) for i in range(n)]
@@ -2873,18 +2999,15 @@ class Velr(_NativeHandle):
         transactions. Use ``current_schema_version()`` rather than assuming a version.
 
         Database, schema, and extension loading failures raise ``VelrError``.
-        Invalid Python path objects can raise standard errors such as
-        ``AttributeError`` when not encodable. Invalid Unicode raises
-        ``UnicodeEncodeError``. Paths must not contain NUL.
+        A path of the wrong type raises ``TypeError``. Invalid UTF-8 text or a
+        NUL in the path raises ``ValueError``.
         """
         if not isinstance(extensions, Sequence) or isinstance(extensions, (str, bytes, bytearray)):
             raise TypeError("extensions must be a sequence of Extension descriptors")
         out_db = ffi.new("velr_db **")
         out_err = ffi.new("char **")
-        path_arg = path.encode("utf-8") if path is not None else ffi.NULL
+        path_arg = _encode_text(path, "path") if path is not None else ffi.NULL
         if extensions:
-            if path is not None and "\x00" in path:
-                raise VelrError("path contains NUL")
             descriptors = tuple(extensions)
             if not all(isinstance(extension, Extension) for extension in descriptors):
                 raise TypeError("extensions must contain only Extension descriptors")
@@ -2929,13 +3052,12 @@ class Velr(_NativeHandle):
 
         Invalid, empty, or NUL-containing names, more than one name, unsupported
         runtime features, and creation failures raise ``VelrError``. A string passed
-        in place of a sequence, or a non-string item, raises ``TypeError``. Invalid
-        path objects and Unicode may raise standard Python exceptions.
+        in place of a sequence, a non-string item, or a path of the wrong type
+        raises ``TypeError``. Invalid UTF-8 text or a NUL in the path raises
+        ``ValueError``.
         """
         if isinstance(inline_edge_properties, (str, bytes, bytearray)):
             raise TypeError("inline_edge_properties must be a sequence of property names")
-        if path is not None and "\x00" in path:
-            raise VelrError("path contains NUL")
         names = []
         for name in inline_edge_properties:
             if not isinstance(name, str):
@@ -2947,7 +3069,7 @@ class Velr(_NativeHandle):
         out_db = ffi.new("velr_db **")
         out_err = ffi.new("char **")
         rc = _runtime_symbol("velr_create")(
-            path.encode("utf-8") if path is not None else ffi.NULL,
+            _encode_text(path, "path") if path is not None else ffi.NULL,
             names_ptr,
             len(names),
             out_db,
@@ -3000,14 +3122,13 @@ class Velr(_NativeHandle):
 
         Returns a caller-owned ``Velr`` connection. Close it or use a context manager.
         Missing files, unsupported formats, or open failures raise ``VelrError``.
-        Unsupported path objects can raise standard errors such as ``AttributeError``;
-        invalid Unicode raises ``UnicodeEncodeError``. NUL-containing paths are
-        unsupported and are not validated by this method before opening.
+        A path of the wrong type raises ``TypeError``. Invalid UTF-8 text or a
+        NUL in the path raises ``ValueError``.
         """
         out_db = ffi.new("velr_db **")
         out_err = ffi.new("char **")
         rc = lib.velr_open_existing_readonly(
-            path.encode("utf-8"),
+            _encode_text(path, "path"),
             out_db,
             out_err,
         )
@@ -3268,19 +3389,15 @@ class Velr(_NativeHandle):
         Raises
         ------
         TypeError
-            If the row cap is not an ``int`` or ``None``, ``params`` is not a
-            mapping or ``None``, a parameter value has an unsupported type,
-            ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-            a ``CancellationToken`` or ``None``.
+            If ``cypher`` is not a string, the row cap is not an ``int`` or
+            ``None``, ``params`` is not a mapping or ``None``, a parameter value
+            has an unsupported type, ``timeout`` is not a number or ``None``,
+            or ``cancellation`` is not a ``CancellationToken`` or ``None``.
         ValueError
-            If ``max_result_rows`` is negative, a parameter name is empty or
-            starts with ``$``, an integer is outside the Cypher ``INTEGER``
-            range, a float is not finite, nesting exceeds the supported limit,
-            or ``timeout`` is negative, nonfinite, or outside the supported range.
-        OverflowError
-            If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-        AttributeError, UnicodeError
-            If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+            If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+            a row cap is out of range, a parameter name is empty or starts with
+            ``$``, a number or nesting level exceeds the supported range, or
+            ``timeout`` is negative, nonfinite, or outside the supported range.
         VelrError
             If the runtime reports a query error or does not expose the
             query-options/parameter support required for requested row caps, parameters,
@@ -3362,19 +3479,15 @@ class Velr(_NativeHandle):
         Raises
         ------
         TypeError
-            If the row cap is not an ``int`` or ``None``, ``params`` is not a
-            mapping or ``None``, a parameter value has an unsupported type,
-            ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-            a ``CancellationToken`` or ``None``.
+            If ``cypher`` is not a string, the row cap is not an ``int`` or
+            ``None``, ``params`` is not a mapping or ``None``, a parameter value
+            has an unsupported type, ``timeout`` is not a number or ``None``,
+            or ``cancellation`` is not a ``CancellationToken`` or ``None``.
         ValueError
-            If ``max_result_rows`` is negative, a parameter name is empty or
-            starts with ``$``, an integer is outside the Cypher ``INTEGER``
-            range, a float is not finite, nesting exceeds the supported limit,
-            or ``timeout`` is negative, nonfinite, or outside the supported range.
-        OverflowError
-            If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-        AttributeError, UnicodeError
-            If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+            If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+            a row cap is out of range, a parameter name is empty or starts with
+            ``$``, a number or nesting level exceeds the supported range, or
+            ``timeout`` is negative, nonfinite, or outside the supported range.
         VelrError
             If the connection is closed, the runtime reports a query error, or
             the runtime does not expose the query-options/parameter support
@@ -3465,19 +3578,15 @@ class Velr(_NativeHandle):
         Raises
         ------
         TypeError
-            If the row cap is not an ``int`` or ``None``, ``params`` is not a
-            mapping or ``None``, a parameter value has an unsupported type,
-            ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-            a ``CancellationToken`` or ``None``.
+            If ``cypher`` is not a string, the row cap is not an ``int`` or
+            ``None``, ``params`` is not a mapping or ``None``, a parameter value
+            has an unsupported type, ``timeout`` is not a number or ``None``,
+            or ``cancellation`` is not a ``CancellationToken`` or ``None``.
         ValueError
-            If ``max_result_rows`` is negative, a parameter name is empty or
-            starts with ``$``, an integer is outside the Cypher ``INTEGER``
-            range, a float is not finite, nesting exceeds the supported limit,
-            or ``timeout`` is negative, nonfinite, or outside the supported range.
-        OverflowError
-            If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-        AttributeError, UnicodeError
-            If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+            If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+            a row cap is out of range, a parameter name is empty or starts with
+            ``$``, a number or nesting level exceeds the supported range, or
+            ``timeout`` is negative, nonfinite, or outside the supported range.
         VelrError
             If the connection is closed, the query produces zero or multiple
             result tables, the runtime reports a query error, or the runtime
@@ -3499,14 +3608,14 @@ class Velr(_NativeHandle):
         metadata, and compact strings/bytes remain usable afterward.
 
         Query/runtime failures and closed, busy, or wrong-thread handles raise
-        ``VelrError``. Unsupported text objects or encoding failures can raise
-        standard Python exceptions such as ``AttributeError`` or ``UnicodeEncodeError``.
+        ``VelrError``. A non-string ``cypher`` raises ``TypeError``. Invalid UTF-8
+        text or a NUL in ``cypher`` raises ``ValueError``.
         """
         self._ensure_open()
 
         out_xp = ffi.new("velr_explain_trace **")
         out_err = ffi.new("char **")
-        rc = self._call_native(lib.velr_explain, self._db, cypher.encode("utf-8"), out_xp, out_err)
+        rc = self._call_native(lib.velr_explain, self._db, _encode_text(cypher, "cypher"), out_xp, out_err)
         _check(rc, out_err)
         if out_xp[0] == ffi.NULL:
             raise VelrError("velr_explain returned null explain trace")
@@ -3527,15 +3636,15 @@ class Velr(_NativeHandle):
         metadata, and compact strings/bytes remain usable afterward.
 
         Query/runtime failures and closed, busy, or wrong-thread handles raise
-        ``VelrError``. Unsupported text objects or encoding failures can raise
-        standard Python exceptions such as ``AttributeError`` or ``UnicodeEncodeError``.
+        ``VelrError``. A non-string ``cypher`` raises ``TypeError``. Invalid UTF-8
+        text or a NUL in ``cypher`` raises ``ValueError``.
         """
         self._ensure_open()
 
         out_xp = ffi.new("velr_explain_trace **")
         out_err = ffi.new("char **")
         rc = self._call_native(
-            lib.velr_explain_analyze, self._db, cypher.encode("utf-8"), out_xp, out_err,
+            lib.velr_explain_analyze, self._db, _encode_text(cypher, "cypher"), out_xp, out_err,
         )
         _check(rc, out_err)
         if out_xp[0] == ffi.NULL:
@@ -3712,13 +3821,13 @@ class Velr(_NativeHandle):
                         pass
                 raise
 
-    def to_pandas(self, cypher: str, **kwargs):
+    def to_pandas(self, cypher: str, *, dtype_backend: str | None = "numpy_nullable"):
         """Execute a query and return its last table as a pandas DataFrame.
 
         Requires pandas and PyArrow. No result table produces an empty DataFrame.
         ``dtype_backend`` defaults to ``"numpy_nullable"`` and is passed to
         ``DataFrame.convert_dtypes`` when supported; use ``None`` to skip conversion.
-        Other keyword arguments raise ``VelrError``. The returned DataFrame does not
+        Other keyword arguments raise ``TypeError``. The returned DataFrame does not
         require an open database handle. Query failures raise ``VelrError``; missing optional packages and dataframe
         conversion errors propagate as standard Python exceptions.
 
@@ -3733,18 +3842,15 @@ class Velr(_NativeHandle):
         ``db.to_pyarrow(cypher).to_pandas(types_mapper=pd.ArrowDtype)``.
         ``to_rows()``, ``to_records()``, and ``to_pyarrow()`` preserve these integers.
         """
+        _validate_dtype_backend(dtype_backend)
         pa_tbl = self.to_pyarrow(cypher)
         df = pa_tbl.to_pandas()
 
-        backend = kwargs.pop("dtype_backend", "numpy_nullable")
-        if backend is not None:
+        if dtype_backend is not None:
             try:
-                df = df.convert_dtypes(dtype_backend=backend)
+                df = df.convert_dtypes(dtype_backend=dtype_backend)
             except TypeError:
                 df = df.convert_dtypes()
-
-        if kwargs:
-            raise VelrError(f"Unsupported to_pandas() kwargs: {list(kwargs.keys())}")
 
         return df
 
@@ -3771,21 +3877,22 @@ class Velr(_NativeHandle):
         ``UNWIND BIND('_people') AS row RETURN row.name``. ``columns`` accepts a
         ``pyarrow.Table``, ``RecordBatch``, a mapping of names to ``Array`` or
         ``ChunkedArray`` objects, or a sequence of ``(name, array)`` pairs. Requires
-        PyArrow. Use NUL-free ``str`` for ``logical`` and string column names.
-        All columns must have equal total row counts; each chunked column must
+        PyArrow. Use a nonempty NUL-free ``str`` for ``logical`` and unique string
+        column names. All columns must have equal total row counts. Each chunked column must
         contain at least one chunk. Binding makes input available to queries; it
         does not insert graph nodes or relationships. Returns ``None``. Imported
         data stays available without retaining the original Python references,
         but treat its underlying arrays as immutable while bound.
 
-        Unsupported input shapes, column values/layouts, closed/busy connections,
-        and database failures raise ``VelrError``. Missing PyArrow raises
-        ``ImportError``; encoding and Arrow conversion errors can also propagate.
+        Invalid argument types raise ``TypeError``. Empty columns, duplicate names,
+        unequal row counts, and invalid text raise ``ValueError``. Runtime format
+        and database failures raise ``VelrError``. Missing PyArrow raises ``ImportError``.
         """
         self._ensure_open()
         self._bind_arrow(logical, columns)
 
     def _bind_arrow(self, logical: str, columns) -> None:
+        logical_c = ffi.new("char[]", _encode_text(logical, "logical", nonempty=True))
         pairs = _normalize_arrow_columns(columns)
         (
             cols_c,
@@ -3798,7 +3905,6 @@ class Velr(_NativeHandle):
         ) = _export_arrow_columns_for_bind_chunked(pairs)
 
         out_err = ffi.new("char **")
-        logical_c = ffi.new("char[]", logical.encode("utf-8"))
         rc = self._call_native(
             lib.velr_bind_arrow_chunks,
             self._db,
@@ -3818,14 +3924,14 @@ class Velr(_NativeHandle):
         ``bytearray``, or ``memoryview``. It need only remain valid during this call.
         Read the data with ``UNWIND BIND('name') AS row ...``; binding alone does not
         write graph data. Use a NUL-free ``str`` logical name. IPC streams are not
-        accepted. PyArrow is not required. Returns ``None``. Empty/noncontiguous buffers raise
-        ``ValueError``; incompatible buffers raise ``TypeError``; invalid IPC or a
-        closed connection raises ``VelrError``.
+        accepted. PyArrow is not required. Returns ``None``. Empty, noncontiguous, or
+        incorrectly framed buffers raise ``ValueError``. Incompatible buffers raise
+        ``TypeError``. Native decoding or connection failures raise ``VelrError``.
         """
         self._ensure_open()
+        logical_c = ffi.new("char[]", _encode_text(logical, "logical", nonempty=True))
         cbuf, nbytes, view = _ipc_buffer(ipc_bytes)
         out_err = ffi.new("char **")
-        logical_c = ffi.new("char[]", logical.encode("utf-8"))
         rc = self._call_native(
             _runtime_symbol("velr_bind_arrow_ipc"),
             self._db,
@@ -3861,7 +3967,8 @@ class Velr(_NativeHandle):
         object values as JSON strings and stringifies unsupported objects before
         conversion. Set it to ``False`` to use PyArrow's conversion directly.
         ``None``/NaN values remain null-like. Non-string dataframe column names
-        are converted to strings. ``schema`` optionally supplies a ``pyarrow.Schema``
+        are converted to strings. Duplicate resulting names raise ``ValueError``.
+        A non-DataFrame ``df`` raises ``TypeError``. ``schema`` optionally supplies a ``pyarrow.Schema``
         with PyArrow's column-selection/type rules. The resulting table follows
         ``bind_arrow`` lifetime and input-immutability rules. Returns ``None``;
         conversion errors propagate, and binding errors raise ``VelrError``. See
@@ -3885,8 +3992,9 @@ class Velr(_NativeHandle):
         """Bind a Polars DataFrame as a named Cypher input table.
 
         Requires Polars and PyArrow. ``rechunk=True`` combines dataframe chunks
-        before conversion; the default preserves existing chunks. Returns ``None``.
-        Conversion errors propagate; database binding errors raise ``VelrError``.
+        before conversion. The default preserves existing chunks. Returns ``None``.
+        A non-DataFrame ``df`` raises ``TypeError``. Conversion errors propagate and
+        database binding errors raise ``VelrError``.
         See :meth:`bind_arrow` for ``BIND(...)`` usage.
         """
         tbl = _polars_to_arrow_table(df, rechunk=rechunk)
@@ -3905,8 +4013,9 @@ class Velr(_NativeHandle):
         ``data`` is a mapping from column names to arrays, or a two-dimensional
         ``numpy.ndarray`` with one name per column in ``names``. ``types`` optionally
         maps column names to PyArrow types. Requires NumPy and PyArrow. Returns
-        ``None``. Unsupported shapes or missing/mismatched names raise ``VelrError``;
-        array conversion errors and missing-package ``ImportError`` propagate.
+        ``None``. Invalid argument types or missing names raise ``TypeError``.
+        Invalid dimensions or mismatched names raise ``ValueError``. Array conversion
+        errors and missing-package ``ImportError`` propagate.
         The ``types`` mapping casts named columns and leaves other columns inferred.
         Input lifetime/immutability follows ``bind_arrow``. See that method for query usage.
         """
@@ -3930,8 +4039,9 @@ class Velr(_NativeHandle):
         without PyArrow. Bound records are copied; the input need not remain alive
         or unchanged after the call.
 
-        Empty inputs, differing key sets, Arrow-specific values, or any supplied
-        ``types`` mapping require PyArrow. Inferred Arrow conversion uses the first
+        Empty inputs require a nonempty ``types`` mapping and PyArrow. Differing key
+        sets, Arrow-specific values, or supplying ``types`` also require PyArrow.
+        Inferred Arrow conversion uses the first
         record's fields; keys appearing only in later records are omitted. A nonempty
         ``types`` mapping defines the entire bound Arrow schema, including field
         order: fields absent from it are
@@ -3944,7 +4054,9 @@ class Velr(_NativeHandle):
         closed-connection, or binding failures raise ``VelrError``.
         """
         self._ensure_open()
-        if types is None and self._call_native(_bind_records_scalar, self._db, logical, rows, tx=False):
+        logical_utf8 = _encode_text(logical, "logical", nonempty=True)
+        _validate_records(rows, types)
+        if types is None and self._call_native(_bind_records_scalar, self._db, logical_utf8, rows, tx=False):
             return
         tbl = _records_to_arrow_table(rows, types=types)
         self._bind_arrow(logical, tbl)
@@ -4358,19 +4470,19 @@ class Table(_NativeHandle):
         parse_json: bool = True,
         json_text_columns=(),
         allow_nonfinite: bool = False,
-        include_paths: bool = False,
+        path_export=None,
     ) -> bytes:
-        """Copy materialized JSON rows into Python-owned bytes."""
+        """Copy the runtime's result encoding into Python-owned bytes."""
         self._ensure_open()
 
         json_text_columns = self._normalize_json_text_columns(json_text_columns)
         out_ptr = ffi.new("uint8_t **")
         out_len = ffi.new("size_t *")
         out_err = ffi.new("char **")
-        if include_paths:
+        if path_export is not None:
             columns = ffi.new("size_t[]", json_text_columns) if json_text_columns else ffi.NULL
             rc = self._call_native(
-                _runtime_symbol("velr_table_python_rows_with_paths_malloc"),
+                path_export,
                 self._tbl,
                 columns,
                 len(json_text_columns),
@@ -4445,12 +4557,12 @@ class Table(_NativeHandle):
         """
         return self._to_ipc_foreign().to_pyarrow()
 
-    def to_pandas(self, **kwargs):
+    def to_pandas(self, *, dtype_backend: str | None = "numpy_nullable"):
         """Export this result as a pandas DataFrame.
 
         Requires pandas and PyArrow. ``dtype_backend`` defaults to
         ``"numpy_nullable"``; use ``None`` to skip dtype conversion. Other keyword
-        arguments raise ``VelrError``. The returned DataFrame remains usable after
+        arguments raise ``TypeError``. The returned DataFrame remains usable after
         the table closes. Export/dependency failures raise ``VelrError``; conversion
         errors from pandas or PyArrow propagate. Arrow column conversion follows
         :meth:`to_pyarrow`; structured Cypher values remain JSON strings.
@@ -4462,7 +4574,9 @@ class Table(_NativeHandle):
         ``table.to_pyarrow().to_pandas(types_mapper=pd.ArrowDtype)``.
         ``to_rows()``, ``to_records()``, and ``to_pyarrow()`` preserve these integers.
         """
-        return self._to_ipc_foreign().to_pandas(**kwargs)
+        self._ensure_open()
+        _validate_dtype_backend(dtype_backend)
+        return self._to_ipc_foreign().to_pandas(dtype_backend=dtype_backend)
 
     def to_polars(self):
         """Export this result as a Polars DataFrame.
@@ -4561,37 +4675,42 @@ class Table(_NativeHandle):
         raise ``VelrError``.
         """
         columns = self._normalize_json_text_columns(columns, arg_name="columns")
-        try:
+        numeric_export = getattr(lib, "velr_table_python_rows_with_numeric_prefix_malloc", None)
+        if numeric_export is not None:
             encoded = self._copy_json_rows(
                 json_text_columns=columns,
-                include_paths=True,
+                path_export=numeric_export,
             )
-        except VelrError as exc:
-            if "does not expose velr_table_python_rows_with_paths_malloc" not in str(exc):
-                raise
-        else:
+            return _decode_numeric_result_rows(encoded)
+
+        sparse_export = getattr(lib, "velr_table_python_rows_with_sparse_paths_malloc", None)
+        if sparse_export is not None:
+            encoded = self._copy_json_rows(
+                json_text_columns=columns,
+                path_export=sparse_export,
+            )
+            return _decode_sparse_result_rows(encoded)
+
+        path_export = getattr(lib, "velr_table_python_rows_with_paths_malloc", None)
+        if path_export is not None:
+            encoded = self._copy_json_rows(
+                json_text_columns=columns,
+                path_export=path_export,
+            )
             rows = []
             for row, paths in json.loads(encoded):
-                for location in paths:
-                    parent = row
-                    for key in location[:-1]:
-                        parent = parent[key]
-                    key = location[-1]
-                    parent[key] = Path(tuple(parent[key]))
+                _restore_result_paths(row, paths)
                 rows.append(row)
             return rows
 
-        try:
+        if getattr(lib, "velr_table_python_rows_malloc", None) is not None:
             return json.loads(
                 self._copy_json_rows(
                     json_text_columns=columns,
                     allow_nonfinite=True,
                 )
             )
-        except VelrError as exc:
-            if "does not expose velr_table_python_rows_malloc" not in str(exc):
-                raise
-            return self._to_rows_fallback(json_text_columns=columns)
+        return self._to_rows_fallback(json_text_columns=columns)
 
     def to_records(self, columns=None):
         """Return the table as plain Python dict records.
@@ -4711,8 +4830,12 @@ class Table(_NativeHandle):
         iterator is closed even when ``fn`` raises; callback exceptions propagate.
         The table itself remains open. ``fn`` runs synchronously; coroutine or
         awaitable return values are not awaited. Fetch failures raise ``VelrError``.
-        Retained cells survive cursor/table/connection closure.
+        Retained cells survive cursor/table/connection closure. A non-callable
+        ``fn`` raises ``TypeError`` before fetching rows.
         """
+        self._ensure_open()
+        if not callable(fn):
+            raise TypeError("fn must be callable")
         with self.iter_rows() as rows:
             for row in rows:
                 fn(row)
@@ -4725,6 +4848,7 @@ class Table(_NativeHandle):
         map_fn:
             Optional synchronous callable applied to each row before collecting.
             Returned awaitables are retained as list entries and are not awaited.
+            A non-callable value other than ``None`` raises ``TypeError``.
 
         Returns
         -------
@@ -4738,6 +4862,9 @@ class Table(_NativeHandle):
         in memory; copied cells and mapped values survive parent closure. Use a row
         iterator or ``for_each_row()`` for incremental processing.
         """
+        self._ensure_open()
+        if map_fn is not None and not callable(map_fn):
+            raise TypeError("map_fn must be callable or None")
         out = []
         with self.iter_rows() as rows:
             if map_fn is None:
@@ -5432,7 +5559,7 @@ class VelrTx(_NativeHandle):
         rc = self._call_native(
             lib.velr_tx_savepoint_named,
             self._tx,
-            name.encode("utf-8"),
+            _encode_text(name, "name", nonempty=True),
             out_sp,
             out_err,
         )
@@ -5578,19 +5705,15 @@ class VelrTx(_NativeHandle):
         Raises
         ------
         TypeError
-            If the row cap is not an ``int`` or ``None``, ``params`` is not a
-            mapping or ``None``, a parameter value has an unsupported type,
-            ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-            a ``CancellationToken`` or ``None``.
+            If ``cypher`` is not a string, the row cap is not an ``int`` or
+            ``None``, ``params`` is not a mapping or ``None``, a parameter value
+            has an unsupported type, ``timeout`` is not a number or ``None``,
+            or ``cancellation`` is not a ``CancellationToken`` or ``None``.
         ValueError
-            If ``max_result_rows`` is negative, a parameter name is empty or
-            starts with ``$``, an integer is outside the Cypher ``INTEGER``
-            range, a float is not finite, nesting exceeds the supported limit,
-            or ``timeout`` is negative, nonfinite, or outside the supported range.
-        OverflowError
-            If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-        AttributeError, UnicodeError
-            If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+            If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+            a row cap is out of range, a parameter name is empty or starts with
+            ``$``, a number or nesting level exceeds the supported range, or
+            ``timeout`` is negative, nonfinite, or outside the supported range.
         VelrError
             If the transaction is closed, the runtime reports a query error, or
             the runtime does not expose the transaction query-options/parameter
@@ -5651,19 +5774,15 @@ class VelrTx(_NativeHandle):
         Raises
         ------
         TypeError
-            If the row cap is not an ``int`` or ``None``, ``params`` is not a
-            mapping or ``None``, a parameter value has an unsupported type,
-            ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-            a ``CancellationToken`` or ``None``.
+            If ``cypher`` is not a string, the row cap is not an ``int`` or
+            ``None``, ``params`` is not a mapping or ``None``, a parameter value
+            has an unsupported type, ``timeout`` is not a number or ``None``,
+            or ``cancellation`` is not a ``CancellationToken`` or ``None``.
         ValueError
-            If ``max_result_rows`` is negative, a parameter name is empty or
-            starts with ``$``, an integer is outside the Cypher ``INTEGER``
-            range, a float is not finite, nesting exceeds the supported limit,
-            or ``timeout`` is negative, nonfinite, or outside the supported range.
-        OverflowError
-            If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-        AttributeError, UnicodeError
-            If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+            If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+            a row cap is out of range, a parameter name is empty or starts with
+            ``$``, a number or nesting level exceeds the supported range, or
+            ``timeout`` is negative, nonfinite, or outside the supported range.
         VelrError
             If the transaction is closed, the runtime reports a query error, or
             the runtime does not expose the transaction query-options/parameter
@@ -5727,19 +5846,15 @@ class VelrTx(_NativeHandle):
         Raises
         ------
         TypeError
-            If the row cap is not an ``int`` or ``None``, ``params`` is not a
-            mapping or ``None``, a parameter value has an unsupported type,
-            ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-            a ``CancellationToken`` or ``None``.
+            If ``cypher`` is not a string, the row cap is not an ``int`` or
+            ``None``, ``params`` is not a mapping or ``None``, a parameter value
+            has an unsupported type, ``timeout`` is not a number or ``None``,
+            or ``cancellation`` is not a ``CancellationToken`` or ``None``.
         ValueError
-            If ``max_result_rows`` is negative, a parameter name is empty or
-            starts with ``$``, an integer is outside the Cypher ``INTEGER``
-            range, a float is not finite, nesting exceeds the supported limit,
-            or ``timeout`` is negative, nonfinite, or outside the supported range.
-        OverflowError
-            If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-        AttributeError, UnicodeError
-            If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+            If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+            a row cap is out of range, a parameter name is empty or starts with
+            ``$``, a number or nesting level exceeds the supported range, or
+            ``timeout`` is negative, nonfinite, or outside the supported range.
         VelrError
             If the transaction is closed, the query produces zero or multiple
             result tables, the runtime reports a query error, or the runtime
@@ -5800,13 +5915,13 @@ class VelrTx(_NativeHandle):
         metadata, and compact strings/bytes remain usable afterward.
 
         Query/runtime failures and closed, busy, or wrong-thread handles raise
-        ``VelrError``. Unsupported text objects or encoding failures can raise
-        standard Python exceptions such as ``AttributeError`` or ``UnicodeEncodeError``.
+        ``VelrError``. A non-string ``cypher`` raises ``TypeError``. Invalid UTF-8
+        text or a NUL in ``cypher`` raises ``ValueError``.
         """
         self._ensure_open()
         out_xp = ffi.new("velr_explain_trace **")
         out_err = ffi.new("char **")
-        rc = self._call_native(lib.velr_tx_explain, self._tx, cypher.encode("utf-8"), out_xp, out_err)
+        rc = self._call_native(lib.velr_tx_explain, self._tx, _encode_text(cypher, "cypher"), out_xp, out_err)
         _check(rc, out_err)
         if out_xp[0] == ffi.NULL:
             raise VelrError("velr_tx_explain returned null explain trace")
@@ -5826,14 +5941,14 @@ class VelrTx(_NativeHandle):
         metadata, and compact strings/bytes remain usable afterward.
 
         Query/runtime failures and closed, busy, or wrong-thread handles raise
-        ``VelrError``. Unsupported text objects or encoding failures can raise
-        standard Python exceptions such as ``AttributeError`` or ``UnicodeEncodeError``.
+        ``VelrError``. A non-string ``cypher`` raises ``TypeError``. Invalid UTF-8
+        text or a NUL in ``cypher`` raises ``ValueError``.
         """
         self._ensure_open()
         out_xp = ffi.new("velr_explain_trace **")
         out_err = ffi.new("char **")
         rc = self._call_native(
-            lib.velr_tx_explain_analyze, self._tx, cypher.encode("utf-8"), out_xp, out_err,
+            lib.velr_tx_explain_analyze, self._tx, _encode_text(cypher, "cypher"), out_xp, out_err,
         )
         _check(rc, out_err)
         if out_xp[0] == ffi.NULL:
@@ -5871,9 +5986,8 @@ class VelrTx(_NativeHandle):
 
         The returned handle supports the same success/exception context-manager
         behavior as scoped savepoints. Savepoint failures or a finished transaction
-        raise ``VelrError``. Names must be unique, nonempty NUL-free strings
-        while active; invalid names or duplicate markers raise runtime errors.
-        Unsupported Python name objects can raise ``AttributeError`` on encoding.
+        raise ``VelrError``. Names must be unique while active. Non-string names
+        raise ``TypeError``. Empty names, NUL, or invalid UTF-8 text raise ``ValueError``.
         Release named savepoints in reverse creation order.
         """
         self._ensure_open()
@@ -5893,10 +6007,12 @@ class VelrTx(_NativeHandle):
         active and may be used again.
 
         An unknown name, a finished transaction, or rollback failure raises ``VelrError``.
-        This returns ``None`` and does not commit the outer transaction.
+        Name validation follows :meth:`savepoint_named`. This returns ``None`` and
+        does not commit the outer transaction.
         """
         self._ensure_open()
 
+        _encode_text(name, "name", nonempty=True)
         idx = self._find_named_index(name)
         if idx is None:
             raise HandleStateError(f"no such savepoint '{name}'", detail="UnknownSavepoint")
@@ -5909,10 +6025,12 @@ class VelrTx(_NativeHandle):
         The named savepoint must be the most recent active named savepoint.
 
         Returns ``None``. An unknown name, out-of-order release, or a finished
-        transaction raises ``VelrError``; changes remain part of the outer transaction.
+        transaction raises ``VelrError``. Name validation follows :meth:`savepoint_named`.
+        Changes remain part of the outer transaction.
         """
         self._ensure_open()
 
+        _encode_text(name, "name", nonempty=True)
         idx = self._find_named_index(name)
         if idx is None:
             raise HandleStateError(f"no such savepoint '{name}'", detail="UnknownSavepoint")
@@ -6029,6 +6147,7 @@ class VelrTx(_NativeHandle):
         are available only until the transaction ends.
         """
         self._ensure_open()
+        logical_c = ffi.new("char[]", _encode_text(logical, "logical", nonempty=True))
         pairs = _normalize_arrow_columns(columns)
         (
             cols_c,
@@ -6041,7 +6160,6 @@ class VelrTx(_NativeHandle):
         ) = _export_arrow_columns_for_bind_chunked(pairs)
 
         out_err = ffi.new("char **")
-        logical_c = ffi.new("char[]", logical.encode("utf-8"))
         rc = self._call_native(
             lib.velr_tx_bind_arrow_chunks,
             self._tx,
@@ -6058,15 +6176,15 @@ class VelrTx(_NativeHandle):
 
         Accepts the nonempty contiguous buffers described by
         :meth:`Velr.bind_arrow_ipc`; the buffer need only survive this call. Returns
-        ``None``. Invalid buffers raise ``TypeError`` or ``ValueError``; invalid IPC,
-        a finished transaction, or a binding failure raises ``VelrError``. PyArrow
+        ``None``. Invalid buffers or file framing raise ``TypeError`` or ``ValueError``.
+        Native decoding or transaction failures raise ``VelrError``. PyArrow
         is not required. IPC streams are unsupported, and the logical name must be a
         NUL-free string. Transaction-local bindings end with the transaction.
         """
         self._ensure_open()
+        logical_c = ffi.new("char[]", _encode_text(logical, "logical", nonempty=True))
         cbuf, nbytes, view = _ipc_buffer(ipc_bytes)
         out_err = ffi.new("char **")
-        logical_c = ffi.new("char[]", logical.encode("utf-8"))
         rc = self._call_native(
             _runtime_symbol("velr_tx_bind_arrow_ipc"),
             self._tx,
@@ -6139,8 +6257,8 @@ class VelrTx(_NativeHandle):
 
         Input shapes, ``names``, and optional PyArrow ``types`` follow
         :meth:`Velr.bind_numpy`. Requires NumPy/PyArrow and returns ``None``. Shape
-        validation and binding failures raise ``VelrError``; conversion errors
-        propagate.
+        validation follows :meth:`Velr.bind_numpy`. Binding failures raise
+        ``VelrError`` and conversion errors propagate.
         """
         tbl = _numpy_to_arrow_table(data, names=names, types=types)
         self.bind_arrow(logical, tbl)
@@ -6164,7 +6282,9 @@ class VelrTx(_NativeHandle):
         or a finished transaction raise ``VelrError``.
         """
         self._ensure_open()
-        if types is None and self._call_native(_bind_records_scalar, self._tx, logical, rows, tx=True):
+        logical_utf8 = _encode_text(logical, "logical", nonempty=True)
+        _validate_records(rows, types)
+        if types is None and self._call_native(_bind_records_scalar, self._tx, logical_utf8, rows, tx=True):
             return
         tbl = _records_to_arrow_table(rows, types=types)
         self.bind_arrow(logical, tbl)

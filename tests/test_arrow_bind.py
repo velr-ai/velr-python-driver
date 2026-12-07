@@ -1,7 +1,7 @@
 import gc
 import pytest
 
-from velr.driver import Velr, VelrError
+from velr.driver import Velr
 
 pa = pytest.importorskip("pyarrow")  # all tests here require pyarrow
 
@@ -292,8 +292,7 @@ def test_bind_arrow_lifetime_no_py_refs_needed(db: Velr):
 
 
 def test_bind_arrow_rejects_non_arrays(db: Velr):
-    # Wrong type (list of ints) should raise a VelrError from driver normalizer
-    with pytest.raises(VelrError):
+    with pytest.raises(TypeError, match=r"columns\['x'\]"):
         db.bind_arrow("_bad", {"x": [1, 2, 3]})
 
 

@@ -338,6 +338,21 @@ velr_code velr_query_params_set_row_map_packed_columns_u8_u32(
     size_t bytes_len,
     const uint8_t* present,
     char** out_err);
+velr_code velr_query_params_set_row_map_packed_columns_u8_u32_v2(
+    velr_query_params* params,
+    velr_strview name,
+    size_t row_count,
+    const velr_strview* colnames,
+    size_t col_count,
+    const uint8_t* cell_types,
+    const int64_t* i64_values,
+    const double* f64_values,
+    const uint32_t* bytes_offsets,
+    const uint32_t* bytes_lens,
+    const uint8_t* bytes,
+    size_t bytes_len,
+    const uint8_t* present,
+    char** out_err);
 
 velr_code velr_schema_version(velr_db* db, int32_t* out_version, char** out_err);
 velr_code velr_current_schema_version(velr_db* db, int32_t* out_version, char** out_err);
@@ -538,6 +553,22 @@ velr_code velr_table_python_rows_malloc(
     char** out_err);
 
 velr_code velr_table_python_rows_with_paths_malloc(
+    velr_table* table,
+    const size_t* json_text_columns,
+    size_t json_text_column_count,
+    uint8_t** out_ptr,
+    size_t* out_len,
+    char** out_err);
+
+velr_code velr_table_python_rows_with_sparse_paths_malloc(
+    velr_table* table,
+    const size_t* json_text_columns,
+    size_t json_text_column_count,
+    uint8_t** out_ptr,
+    size_t* out_len,
+    char** out_err);
+
+velr_code velr_table_python_rows_with_numeric_prefix_malloc(
     velr_table* table,
     const size_t* json_text_columns,
     size_t json_text_column_count,

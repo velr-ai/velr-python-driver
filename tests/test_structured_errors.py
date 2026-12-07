@@ -75,6 +75,96 @@ class _ErrorLibrary:
         self.payload[0] = b"!"
 
 
+def test_range_index_errors_keep_their_detail_and_position():
+    with Velr.open(None) as db:
+        create_index = "CREATE INDEX people FOR (n:Person) ON (n.name)"
+        db.run(create_index)
+        with pytest.raises(ParameterError) as duplicate:
+            db.run(create_index)
+        db.run("DROP INDEX people")
+        with pytest.raises(ParameterError) as missing:
+            db.run("DROP INDEX people")
+        db.run("DROP INDEX people IF EXISTS")
+
+    for error, detail, column in (
+        (duplicate.value, "IndexAlreadyExists", 14),
+        (missing.value, "IndexNotFound", 12),
+    ):
+        assert error.category == "ArgumentError"
+        assert error.detail == detail
+        assert error.phase == "runtime"
+        assert error.position == driver.ErrorPosition(line=1, column=column)
+
+
+def test_show_yield_typo_preserves_position_and_hint():
+    query = "SHOW INDEXES YIELD nmae AS index_name RETURN index_name"
+    with Velr.open(None) as db:
+        db.run("CREATE INDEX docs FOR (n:Doc) ON (n.title)")
+        with pytest.raises(CypherSyntaxError) as raised:
+            db.run(query)
+        error = raised.value
+        assert error.detail == "UnknownYieldColumn"
+        assert error.phase == "compile"
+        assert error.position == driver.ErrorPosition(line=1, column=20)
+        assert error.hint == "Did you mean 'name'?"
+        assert "Available columns: name, state, type" in error.message
+        for internal in ("sqlite", "select ", "plan:", "ast:", "invalid query:"):
+            assert internal not in str(error).lower()
+        replacement = error.hint.removeprefix("Did you mean '").removesuffix("'?")
+        assert db.to_records(query.replace("nmae", replacement)) == [{"index_name": "docs"}]
+
+
+def test_connection_transaction_errors_explain_how_to_continue():
+    with Velr.open(None) as db, db.begin_tx() as tx:
+        tx.run("CREATE (:Retained)")
+        for operation, repair in (
+            (lambda: db.run("CREATE (:Rejected)"), "Run the query on the transaction handle"),
+            (lambda: db.to_records("RETURN 1"), "Run the query on the transaction handle"),
+            (db.begin_tx, "use a savepoint within the current transaction"),
+            (db.vacuum, "Commit or roll back the transaction"),
+        ):
+            with pytest.raises(HandleStateError) as raised:
+                operation()
+            error = raised.value
+            assert error.detail == "ActiveTransaction"
+            assert error.sqlite_errorname is None
+            assert "sqlite" not in str(error).lower()
+            assert repair in str(error)
+        with tx.exec_one("MATCH (n:Retained) RETURN count(n) AS n") as table:
+            assert table.to_records() == [{"n": 1}]
+        tx.commit()
+        assert db.to_records("MATCH (n:Rejected) RETURN count(n) AS n") == [{"n": 0}]
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "CREATE FULLTEXT INDEX docs FOR (n:Doc) ON EACH [n.title]",
+        "CALL db.index.vector.queryNodes('docs', 1, [1.0]) YIELD node RETURN node",
+    ],
+)
+def test_index_prerequisite_names_the_needed_connection(query):
+    with Velr.open(None) as db, pytest.raises(HandleStateError) as raised:
+        db.run(query)
+    error = raised.value
+    assert error.detail == "FileBackedDatabaseRequired"
+    assert "Open a database with a file path" in str(error)
+    for engine_detail in ("tantivy", "usearch", "sidecar", "invalid query"):
+        assert engine_detail not in str(error).lower()
+
+
+def test_empty_explain_suggests_a_statement_that_runs():
+    with Velr.open(None) as db:
+        with pytest.raises(CypherSyntaxError) as raised:
+            db.explain("")
+        error = raised.value
+        assert error.detail == "UnexpectedSyntax"
+        assert error.message == "EXPLAIN requires a Cypher statement."
+        assert error.hint == "Try EXPLAIN RETURN 1."
+        with db.explain(error.hint.removeprefix("Try ").removesuffix(".")) as trace:
+            assert trace.plan_count() > 0
+
+
 def _check_payload(monkeypatch, details, *, status=-4, diagnostic="original diagnostic"):
     payload = json.dumps(details).encode() if isinstance(details, dict) else details
     library = _ErrorLibrary(driver.lib, payload)

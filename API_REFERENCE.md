@@ -311,6 +311,10 @@ Invalid Python host arguments can instead raise ordinary ``TypeError`` or
 ``ValueError`` before execution. Inspect ``category`` and ``detail`` to
 distinguish missing parameters from argument-domain errors.
 
+Index operations report ``IndexNotFound`` for a missing name,
+``IndexAlreadyExists`` for a duplicate, or ``IndexTypeMismatch`` when an
+existing index has the wrong index family or graph entity kind.
+
 ### velr.driver.ProcedureNotFoundError
 
 A Cypher ``CALL`` names a procedure unavailable on this connection.
@@ -344,10 +348,14 @@ The database requires explicit migration before the requested operation.
 
 ### velr.driver.HandleStateError
 
-A handle is closed, on the wrong thread, or already serving an operation.
+An operation requires a different handle or connection state.
 
 Python-generated handle guards have ``status_code is None``. The original
 diagnostic is preserved, and ``detail`` identifies the failed guard.
+For ``ActiveTransaction``, use the transaction handle for reads and writes.
+Finish the current transaction before starting another or running maintenance.
+For ``FileBackedDatabaseRequired``, open a database with a file path before
+creating or querying the index.
 
 ### velr.driver.QueryCancelled
 
@@ -661,9 +669,9 @@ plan_meta(plan_idx: int) -> ExplainPlanMeta
 
 Return an owned ``ExplainPlanMeta`` for zero-based ``plan_idx``.
 
-The metadata remains usable after the trace closes. Invalid indexes and
-closed-handle access raise ``VelrError``; incompatible index types or negative
-values may instead raise ``TypeError`` or ``OverflowError``.
+The metadata remains usable after the trace closes. Non-integer indexes raise
+``TypeError``, negative indexes raise ``ValueError``, and out-of-range indexes
+raise ``IndexError``. Access through a closed trace raises ``VelrError``.
 
 #### velr.driver.ExplainTrace.step_count
 
@@ -673,9 +681,8 @@ step_count(plan_idx: int) -> int
 
 Return the number of steps in the zero-based plan ``plan_idx``.
 
-Use indexes in ``0..plan_count()-1``. Invalid indexes and closed traces raise
-``VelrError``; incompatible or negative index arguments may raise Python
-``TypeError`` or ``OverflowError``.
+Use indexes in ``0..plan_count()-1``. Index validation and lifetime follow
+:meth:`plan_meta`.
 
 #### velr.driver.ExplainTrace.step_meta
 
@@ -686,8 +693,7 @@ step_meta(plan_idx: int, step_idx: int) -> ExplainStepMeta
 Return owned ``ExplainStepMeta`` for zero-based plan and step indexes.
 
 ``step_idx`` must be below ``step_count(plan_idx)``. The returned metadata
-survives trace closure. Invalid indexes/closed handles raise ``VelrError``;
-negative or incompatible indexes may raise Python range/type errors.
+survives trace closure. Index validation and lifetime follow :meth:`plan_meta`.
 
 #### velr.driver.ExplainTrace.statement_count
 
@@ -697,9 +703,8 @@ statement_count(plan_idx: int, step_idx: int) -> int
 
 Return the statement count for zero-based ``plan_idx`` and ``step_idx``.
 
-Both indexes must identify existing entries. Invalid indexes and closed handles
-raise ``VelrError``; negative or incompatible indexes may raise Python
-range/type errors.
+Both indexes must identify existing entries. Index validation and lifetime
+follow :meth:`plan_meta`.
 
 #### velr.driver.ExplainTrace.statement_meta
 
@@ -710,8 +715,7 @@ statement_meta(plan_idx: int, step_idx: int, stmt_idx: int) -> ExplainStatementM
 Return owned ``ExplainStatementMeta`` for zero-based plan, step, and statement indexes.
 
 ``stmt_idx`` must be below ``statement_count(plan_idx, step_idx)``. The result
-survives trace closure. Invalid indexes and closed handles raise ``VelrError``;
-negative or incompatible indexes may raise Python range/type errors.
+survives trace closure. Index validation and lifetime follow :meth:`plan_meta`.
 
 #### velr.driver.ExplainTrace.sqlite_plan_count
 
@@ -721,9 +725,8 @@ sqlite_plan_count(plan_idx: int, step_idx: int, stmt_idx: int) -> int
 
 Return the number of diagnostic plan-detail lines for the selected statement.
 
-All three indexes are zero-based and must identify existing entries. Raises
-``VelrError`` for invalid indexes or a closed trace; negative or incompatible
-indexes may raise Python range/type errors.
+All three indexes are zero-based and must identify existing entries. Index
+validation and lifetime follow :meth:`plan_meta`.
 
 #### velr.driver.ExplainTrace.sqlite_plan_detail
 
@@ -734,8 +737,8 @@ sqlite_plan_detail(plan_idx: int, step_idx: int, stmt_idx: int, detail_idx: int)
 Return one owned diagnostic string for zero-based plan, step, statement, and detail indexes.
 
 ``detail_idx`` must be below ``sqlite_plan_count(plan_idx, step_idx, stmt_idx)``.
-The string survives trace closure. Invalid indexes and closed handles raise
-``VelrError``; negative or incompatible indexes may raise Python range/type errors.
+The string survives trace closure. Index validation and lifetime follow
+:meth:`plan_meta`.
 Diagnostic wording is informational and may vary between runtime versions.
 
 #### velr.driver.ExplainTrace.sqlite_plan_details
@@ -746,9 +749,8 @@ sqlite_plan_details(plan_idx: int, step_idx: int, stmt_idx: int) -> list[str]
 
 Return all owned diagnostic strings for the selected statement in detail order.
 
-Indexes are zero-based. The returned list survives trace closure. Invalid
-indexes and closed handles raise ``VelrError``; negative or incompatible index
-arguments may raise Python range/type errors.
+Indexes are zero-based. The returned list survives trace closure. Index
+validation and lifetime follow :meth:`plan_meta`.
 
 #### velr.driver.ExplainTrace.snapshot
 
@@ -868,9 +870,8 @@ and explicitly migrate through a writable connection before graph queries or
 transactions. Use ``current_schema_version()`` rather than assuming a version.
 
 Database, schema, and extension loading failures raise ``VelrError``.
-Invalid Python path objects can raise standard errors such as
-``AttributeError`` when not encodable. Invalid Unicode raises
-``UnicodeEncodeError``. Paths must not contain NUL.
+A path of the wrong type raises ``TypeError``. Invalid UTF-8 text or a
+NUL in the path raises ``ValueError``.
 
 #### velr.driver.Velr.create
 
@@ -898,8 +899,9 @@ database creation (Velr 0.2.62 or newer).
 
 Invalid, empty, or NUL-containing names, more than one name, unsupported
 runtime features, and creation failures raise ``VelrError``. A string passed
-in place of a sequence, or a non-string item, raises ``TypeError``. Invalid
-path objects and Unicode may raise standard Python exceptions.
+in place of a sequence, a non-string item, or a path of the wrong type
+raises ``TypeError``. Invalid UTF-8 text or a NUL in the path raises
+``ValueError``.
 
 #### velr.driver.Velr.inline_edge_properties
 
@@ -932,9 +934,8 @@ or transactions; reopen read-only connections after migration.
 
 Returns a caller-owned ``Velr`` connection. Close it or use a context manager.
 Missing files, unsupported formats, or open failures raise ``VelrError``.
-Unsupported path objects can raise standard errors such as ``AttributeError``;
-invalid Unicode raises ``UnicodeEncodeError``. NUL-containing paths are
-unsupported and are not validated by this method before opening.
+A path of the wrong type raises ``TypeError``. Invalid UTF-8 text or a
+NUL in the path raises ``ValueError``.
 
 #### velr.driver.Velr.schema_version
 
@@ -1121,19 +1122,15 @@ from another thread. The call that observes the stop raises
 Raises
 ------
 TypeError
-    If the row cap is not an ``int`` or ``None``, ``params`` is not a
-    mapping or ``None``, a parameter value has an unsupported type,
-    ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-    a ``CancellationToken`` or ``None``.
+    If ``cypher`` is not a string, the row cap is not an ``int`` or
+    ``None``, ``params`` is not a mapping or ``None``, a parameter value
+    has an unsupported type, ``timeout`` is not a number or ``None``,
+    or ``cancellation`` is not a ``CancellationToken`` or ``None``.
 ValueError
-    If ``max_result_rows`` is negative, a parameter name is empty or
-    starts with ``$``, an integer is outside the Cypher ``INTEGER``
-    range, a float is not finite, nesting exceeds the supported limit,
-    or ``timeout`` is negative, nonfinite, or outside the supported range.
-OverflowError
-    If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-AttributeError, UnicodeError
-    If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+    If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+    a row cap is out of range, a parameter name is empty or starts with
+    ``$``, a number or nesting level exceeds the supported range, or
+    ``timeout`` is negative, nonfinite, or outside the supported range.
 VelrError
     If the runtime reports a query error or does not expose the
     query-options/parameter support required for requested row caps, parameters,
@@ -1198,19 +1195,15 @@ from another thread. The call that observes the stop raises
 Raises
 ------
 TypeError
-    If the row cap is not an ``int`` or ``None``, ``params`` is not a
-    mapping or ``None``, a parameter value has an unsupported type,
-    ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-    a ``CancellationToken`` or ``None``.
+    If ``cypher`` is not a string, the row cap is not an ``int`` or
+    ``None``, ``params`` is not a mapping or ``None``, a parameter value
+    has an unsupported type, ``timeout`` is not a number or ``None``,
+    or ``cancellation`` is not a ``CancellationToken`` or ``None``.
 ValueError
-    If ``max_result_rows`` is negative, a parameter name is empty or
-    starts with ``$``, an integer is outside the Cypher ``INTEGER``
-    range, a float is not finite, nesting exceeds the supported limit,
-    or ``timeout`` is negative, nonfinite, or outside the supported range.
-OverflowError
-    If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-AttributeError, UnicodeError
-    If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+    If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+    a row cap is out of range, a parameter name is empty or starts with
+    ``$``, a number or nesting level exceeds the supported range, or
+    ``timeout`` is negative, nonfinite, or outside the supported range.
 VelrError
     If the connection is closed, the runtime reports a query error, or
     the runtime does not expose the query-options/parameter support
@@ -1261,19 +1254,15 @@ from another thread. The call that observes the stop raises
 Raises
 ------
 TypeError
-    If the row cap is not an ``int`` or ``None``, ``params`` is not a
-    mapping or ``None``, a parameter value has an unsupported type,
-    ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-    a ``CancellationToken`` or ``None``.
+    If ``cypher`` is not a string, the row cap is not an ``int`` or
+    ``None``, ``params`` is not a mapping or ``None``, a parameter value
+    has an unsupported type, ``timeout`` is not a number or ``None``,
+    or ``cancellation`` is not a ``CancellationToken`` or ``None``.
 ValueError
-    If ``max_result_rows`` is negative, a parameter name is empty or
-    starts with ``$``, an integer is outside the Cypher ``INTEGER``
-    range, a float is not finite, nesting exceeds the supported limit,
-    or ``timeout`` is negative, nonfinite, or outside the supported range.
-OverflowError
-    If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-AttributeError, UnicodeError
-    If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+    If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+    a row cap is out of range, a parameter name is empty or starts with
+    ``$``, a number or nesting level exceeds the supported range, or
+    ``timeout`` is negative, nonfinite, or outside the supported range.
 VelrError
     If the connection is closed, the query produces zero or multiple
     result tables, the runtime reports a query error, or the runtime
@@ -1295,8 +1284,8 @@ use a context manager. Closing the parent closes the trace. Copied snapshots,
 metadata, and compact strings/bytes remain usable afterward.
 
 Query/runtime failures and closed, busy, or wrong-thread handles raise
-``VelrError``. Unsupported text objects or encoding failures can raise
-standard Python exceptions such as ``AttributeError`` or ``UnicodeEncodeError``.
+``VelrError``. A non-string ``cypher`` raises ``TypeError``. Invalid UTF-8
+text or a NUL in ``cypher`` raises ``ValueError``.
 
 #### velr.driver.Velr.explain_analyze
 
@@ -1314,8 +1303,8 @@ use a context manager. Closing the parent closes the trace. Copied snapshots,
 metadata, and compact strings/bytes remain usable afterward.
 
 Query/runtime failures and closed, busy, or wrong-thread handles raise
-``VelrError``. Unsupported text objects or encoding failures can raise
-standard Python exceptions such as ``AttributeError`` or ``UnicodeEncodeError``.
+``VelrError``. A non-string ``cypher`` raises ``TypeError``. Invalid UTF-8
+text or a NUL in ``cypher`` raises ``ValueError``.
 
 #### velr.driver.Velr.to_pyarrow
 
@@ -1383,7 +1372,7 @@ tables of a script are consumed and discarded; all statements still execute.
 #### velr.driver.Velr.to_pandas
 
 ```python
-to_pandas(cypher: str, **kwargs)
+to_pandas(cypher: str, *, dtype_backend: str | None='numpy_nullable')
 ```
 
 Execute a query and return its last table as a pandas DataFrame.
@@ -1391,7 +1380,7 @@ Execute a query and return its last table as a pandas DataFrame.
 Requires pandas and PyArrow. No result table produces an empty DataFrame.
 ``dtype_backend`` defaults to ``"numpy_nullable"`` and is passed to
 ``DataFrame.convert_dtypes`` when supported; use ``None`` to skip conversion.
-Other keyword arguments raise ``VelrError``. The returned DataFrame does not
+Other keyword arguments raise ``TypeError``. The returned DataFrame does not
 require an open database handle. Query failures raise ``VelrError``; missing optional packages and dataframe
 conversion errors propagate as standard Python exceptions.
 
@@ -1434,16 +1423,16 @@ Bind Arrow columns as a named input table for ``BIND('name')``.
 ``UNWIND BIND('_people') AS row RETURN row.name``. ``columns`` accepts a
 ``pyarrow.Table``, ``RecordBatch``, a mapping of names to ``Array`` or
 ``ChunkedArray`` objects, or a sequence of ``(name, array)`` pairs. Requires
-PyArrow. Use NUL-free ``str`` for ``logical`` and string column names.
-All columns must have equal total row counts; each chunked column must
+PyArrow. Use a nonempty NUL-free ``str`` for ``logical`` and unique string
+column names. All columns must have equal total row counts. Each chunked column must
 contain at least one chunk. Binding makes input available to queries; it
 does not insert graph nodes or relationships. Returns ``None``. Imported
 data stays available without retaining the original Python references,
 but treat its underlying arrays as immutable while bound.
 
-Unsupported input shapes, column values/layouts, closed/busy connections,
-and database failures raise ``VelrError``. Missing PyArrow raises
-``ImportError``; encoding and Arrow conversion errors can also propagate.
+Invalid argument types raise ``TypeError``. Empty columns, duplicate names,
+unequal row counts, and invalid text raise ``ValueError``. Runtime format
+and database failures raise ``VelrError``. Missing PyArrow raises ``ImportError``.
 
 #### velr.driver.Velr.bind_arrow_ipc
 
@@ -1457,9 +1446,9 @@ Bind Arrow IPC file/Feather v2 bytes as a named Cypher input table.
 ``bytearray``, or ``memoryview``. It need only remain valid during this call.
 Read the data with ``UNWIND BIND('name') AS row ...``; binding alone does not
 write graph data. Use a NUL-free ``str`` logical name. IPC streams are not
-accepted. PyArrow is not required. Returns ``None``. Empty/noncontiguous buffers raise
-``ValueError``; incompatible buffers raise ``TypeError``; invalid IPC or a
-closed connection raises ``VelrError``.
+accepted. PyArrow is not required. Returns ``None``. Empty, noncontiguous, or
+incorrectly framed buffers raise ``ValueError``. Incompatible buffers raise
+``TypeError``. Native decoding or connection failures raise ``VelrError``.
 
 #### velr.driver.Velr.bind_arrow_chunks
 
@@ -1485,7 +1474,8 @@ set it to ``True`` to include it. ``jsonify_objects=True`` serializes nested
 object values as JSON strings and stringifies unsupported objects before
 conversion. Set it to ``False`` to use PyArrow's conversion directly.
 ``None``/NaN values remain null-like. Non-string dataframe column names
-are converted to strings. ``schema`` optionally supplies a ``pyarrow.Schema``
+are converted to strings. Duplicate resulting names raise ``ValueError``.
+A non-DataFrame ``df`` raises ``TypeError``. ``schema`` optionally supplies a ``pyarrow.Schema``
 with PyArrow's column-selection/type rules. The resulting table follows
 ``bind_arrow`` lifetime and input-immutability rules. Returns ``None``;
 conversion errors propagate, and binding errors raise ``VelrError``. See
@@ -1500,8 +1490,9 @@ bind_polars(logical: str, df: 'pl.DataFrame', *, rechunk: bool=False) -> None
 Bind a Polars DataFrame as a named Cypher input table.
 
 Requires Polars and PyArrow. ``rechunk=True`` combines dataframe chunks
-before conversion; the default preserves existing chunks. Returns ``None``.
-Conversion errors propagate; database binding errors raise ``VelrError``.
+before conversion. The default preserves existing chunks. Returns ``None``.
+A non-DataFrame ``df`` raises ``TypeError``. Conversion errors propagate and
+database binding errors raise ``VelrError``.
 See :meth:`bind_arrow` for ``BIND(...)`` usage.
 
 #### velr.driver.Velr.bind_numpy
@@ -1515,8 +1506,9 @@ Bind NumPy columns as a named Cypher input table.
 ``data`` is a mapping from column names to arrays, or a two-dimensional
 ``numpy.ndarray`` with one name per column in ``names``. ``types`` optionally
 maps column names to PyArrow types. Requires NumPy and PyArrow. Returns
-``None``. Unsupported shapes or missing/mismatched names raise ``VelrError``;
-array conversion errors and missing-package ``ImportError`` propagate.
+``None``. Invalid argument types or missing names raise ``TypeError``.
+Invalid dimensions or mismatched names raise ``ValueError``. Array conversion
+errors and missing-package ``ImportError`` propagate.
 The ``types`` mapping casts named columns and leaves other columns inferred.
 Input lifetime/immutability follows ``bind_arrow``. See that method for query usage.
 
@@ -1535,8 +1527,9 @@ signed 64-bit int, finite float, str, and nested list/tuple/mapping values
 without PyArrow. Bound records are copied; the input need not remain alive
 or unchanged after the call.
 
-Empty inputs, differing key sets, Arrow-specific values, or any supplied
-``types`` mapping require PyArrow. Inferred Arrow conversion uses the first
+Empty inputs require a nonempty ``types`` mapping and PyArrow. Differing key
+sets, Arrow-specific values, or supplying ``types`` also require PyArrow.
+Inferred Arrow conversion uses the first
 record's fields; keys appearing only in later records are omitted. A nonempty
 ``types`` mapping defines the entire bound Arrow schema, including field
 order: fields absent from it are
@@ -1777,14 +1770,14 @@ Export materializes data and may use memory proportional to the result size.
 #### velr.driver.Table.to_pandas
 
 ```python
-to_pandas(**kwargs)
+to_pandas(*, dtype_backend: str | None='numpy_nullable')
 ```
 
 Export this result as a pandas DataFrame.
 
 Requires pandas and PyArrow. ``dtype_backend`` defaults to
 ``"numpy_nullable"``; use ``None`` to skip dtype conversion. Other keyword
-arguments raise ``VelrError``. The returned DataFrame remains usable after
+arguments raise ``TypeError``. The returned DataFrame remains usable after
 the table closes. Export/dependency failures raise ``VelrError``; conversion
 errors from pandas or PyArrow propagate. Arrow column conversion follows
 :meth:`to_pyarrow`; structured Cypher values remain JSON strings.
@@ -1980,7 +1973,8 @@ Each row is a tuple of copied :class:`Cell` objects. The temporary row
 iterator is closed even when ``fn`` raises; callback exceptions propagate.
 The table itself remains open. ``fn`` runs synchronously; coroutine or
 awaitable return values are not awaited. Fetch failures raise ``VelrError``.
-Retained cells survive cursor/table/connection closure.
+Retained cells survive cursor/table/connection closure. A non-callable
+``fn`` raises ``TypeError`` before fetching rows.
 
 #### velr.driver.Table.collect
 
@@ -1995,6 +1989,7 @@ Parameters
 map_fn:
     Optional synchronous callable applied to each row before collecting.
     Returned awaitables are retained as list entries and are not awaited.
+    A non-callable value other than ``None`` raises ``TypeError``.
 
 Returns
 -------
@@ -2240,19 +2235,15 @@ from another thread. The call that observes the stop raises
 Raises
 ------
 TypeError
-    If the row cap is not an ``int`` or ``None``, ``params`` is not a
-    mapping or ``None``, a parameter value has an unsupported type,
-    ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-    a ``CancellationToken`` or ``None``.
+    If ``cypher`` is not a string, the row cap is not an ``int`` or
+    ``None``, ``params`` is not a mapping or ``None``, a parameter value
+    has an unsupported type, ``timeout`` is not a number or ``None``,
+    or ``cancellation`` is not a ``CancellationToken`` or ``None``.
 ValueError
-    If ``max_result_rows`` is negative, a parameter name is empty or
-    starts with ``$``, an integer is outside the Cypher ``INTEGER``
-    range, a float is not finite, nesting exceeds the supported limit,
-    or ``timeout`` is negative, nonfinite, or outside the supported range.
-OverflowError
-    If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-AttributeError, UnicodeError
-    If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+    If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+    a row cap is out of range, a parameter name is empty or starts with
+    ``$``, a number or nesting level exceeds the supported range, or
+    ``timeout`` is negative, nonfinite, or outside the supported range.
 VelrError
     If the transaction is closed, the runtime reports a query error, or
     the runtime does not expose the transaction query-options/parameter
@@ -2300,19 +2291,15 @@ from another thread. The call that observes the stop raises
 Raises
 ------
 TypeError
-    If the row cap is not an ``int`` or ``None``, ``params`` is not a
-    mapping or ``None``, a parameter value has an unsupported type,
-    ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-    a ``CancellationToken`` or ``None``.
+    If ``cypher`` is not a string, the row cap is not an ``int`` or
+    ``None``, ``params`` is not a mapping or ``None``, a parameter value
+    has an unsupported type, ``timeout`` is not a number or ``None``,
+    or ``cancellation`` is not a ``CancellationToken`` or ``None``.
 ValueError
-    If ``max_result_rows`` is negative, a parameter name is empty or
-    starts with ``$``, an integer is outside the Cypher ``INTEGER``
-    range, a float is not finite, nesting exceeds the supported limit,
-    or ``timeout`` is negative, nonfinite, or outside the supported range.
-OverflowError
-    If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-AttributeError, UnicodeError
-    If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+    If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+    a row cap is out of range, a parameter name is empty or starts with
+    ``$``, a number or nesting level exceeds the supported range, or
+    ``timeout`` is negative, nonfinite, or outside the supported range.
 VelrError
     If the transaction is closed, the runtime reports a query error, or
     the runtime does not expose the transaction query-options/parameter
@@ -2362,19 +2349,15 @@ from another thread. The call that observes the stop raises
 Raises
 ------
 TypeError
-    If the row cap is not an ``int`` or ``None``, ``params`` is not a
-    mapping or ``None``, a parameter value has an unsupported type,
-    ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-    a ``CancellationToken`` or ``None``.
+    If ``cypher`` is not a string, the row cap is not an ``int`` or
+    ``None``, ``params`` is not a mapping or ``None``, a parameter value
+    has an unsupported type, ``timeout`` is not a number or ``None``,
+    or ``cancellation`` is not a ``CancellationToken`` or ``None``.
 ValueError
-    If ``max_result_rows`` is negative, a parameter name is empty or
-    starts with ``$``, an integer is outside the Cypher ``INTEGER``
-    range, a float is not finite, nesting exceeds the supported limit,
-    or ``timeout`` is negative, nonfinite, or outside the supported range.
-OverflowError
-    If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-AttributeError, UnicodeError
-    If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+    If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+    a row cap is out of range, a parameter name is empty or starts with
+    ``$``, a number or nesting level exceeds the supported range, or
+    ``timeout`` is negative, nonfinite, or outside the supported range.
 VelrError
     If the transaction is closed, the runtime reports a query error, or
     the runtime does not expose the transaction query-options/parameter
@@ -2422,19 +2405,15 @@ from another thread. The call that observes the stop raises
 Raises
 ------
 TypeError
-    If the row cap is not an ``int`` or ``None``, ``params`` is not a
-    mapping or ``None``, a parameter value has an unsupported type,
-    ``timeout`` is not a number or ``None``, or ``cancellation`` is not
-    a ``CancellationToken`` or ``None``.
+    If ``cypher`` is not a string, the row cap is not an ``int`` or
+    ``None``, ``params`` is not a mapping or ``None``, a parameter value
+    has an unsupported type, ``timeout`` is not a number or ``None``,
+    or ``cancellation`` is not a ``CancellationToken`` or ``None``.
 ValueError
-    If ``max_result_rows`` is negative, a parameter name is empty or
-    starts with ``$``, an integer is outside the Cypher ``INTEGER``
-    range, a float is not finite, nesting exceeds the supported limit,
-    or ``timeout`` is negative, nonfinite, or outside the supported range.
-OverflowError
-    If the row cap exceeds ``2**64 - 1`` on supported 64-bit platforms.
-AttributeError, UnicodeError
-    If query text cannot be encoded as UTF-8; pass a Unicode ``str``.
+    If ``cypher`` contains NUL, query or parameter text is not valid UTF-8,
+    a row cap is out of range, a parameter name is empty or starts with
+    ``$``, a number or nesting level exceeds the supported range, or
+    ``timeout`` is negative, nonfinite, or outside the supported range.
 VelrError
     If the transaction is closed, the query produces zero or multiple
     result tables, the runtime reports a query error, or the runtime
@@ -2456,8 +2435,8 @@ use a context manager. Closing the parent closes the trace. Copied snapshots,
 metadata, and compact strings/bytes remain usable afterward.
 
 Query/runtime failures and closed, busy, or wrong-thread handles raise
-``VelrError``. Unsupported text objects or encoding failures can raise
-standard Python exceptions such as ``AttributeError`` or ``UnicodeEncodeError``.
+``VelrError``. A non-string ``cypher`` raises ``TypeError``. Invalid UTF-8
+text or a NUL in ``cypher`` raises ``ValueError``.
 
 #### velr.driver.VelrTx.explain_analyze
 
@@ -2475,8 +2454,8 @@ use a context manager. Closing the parent closes the trace. Copied snapshots,
 metadata, and compact strings/bytes remain usable afterward.
 
 Query/runtime failures and closed, busy, or wrong-thread handles raise
-``VelrError``. Unsupported text objects or encoding failures can raise
-standard Python exceptions such as ``AttributeError`` or ``UnicodeEncodeError``.
+``VelrError``. A non-string ``cypher`` raises ``TypeError``. Invalid UTF-8
+text or a NUL in ``cypher`` raises ``ValueError``.
 
 #### velr.driver.VelrTx.savepoint
 
@@ -2504,9 +2483,8 @@ Python handle is dropped. Use ``rollback_to(name)`` or
 
 The returned handle supports the same success/exception context-manager
 behavior as scoped savepoints. Savepoint failures or a finished transaction
-raise ``VelrError``. Names must be unique, nonempty NUL-free strings
-while active; invalid names or duplicate markers raise runtime errors.
-Unsupported Python name objects can raise ``AttributeError`` on encoding.
+raise ``VelrError``. Names must be unique while active. Non-string names
+raise ``TypeError``. Empty names, NUL, or invalid UTF-8 text raise ``ValueError``.
 Release named savepoints in reverse creation order.
 
 #### velr.driver.VelrTx.rollback_to
@@ -2522,7 +2500,8 @@ named savepoints are discarded, and the target named savepoint remains
 active and may be used again.
 
 An unknown name, a finished transaction, or rollback failure raises ``VelrError``.
-This returns ``None`` and does not commit the outer transaction.
+Name validation follows :meth:`savepoint_named`. This returns ``None`` and
+does not commit the outer transaction.
 
 #### velr.driver.VelrTx.release_savepoint
 
@@ -2535,7 +2514,8 @@ Release a named savepoint.
 The named savepoint must be the most recent active named savepoint.
 
 Returns ``None``. An unknown name, out-of-order release, or a finished
-transaction raises ``VelrError``; changes remain part of the outer transaction.
+transaction raises ``VelrError``. Name validation follows :meth:`savepoint_named`.
+Changes remain part of the outer transaction.
 
 #### velr.driver.VelrTx.commit
 
@@ -2606,8 +2586,8 @@ Bind Arrow IPC file/Feather v2 bytes for this transaction's queries.
 
 Accepts the nonempty contiguous buffers described by
 :meth:`Velr.bind_arrow_ipc`; the buffer need only survive this call. Returns
-``None``. Invalid buffers raise ``TypeError`` or ``ValueError``; invalid IPC,
-a finished transaction, or a binding failure raises ``VelrError``. PyArrow
+``None``. Invalid buffers or file framing raise ``TypeError`` or ``ValueError``.
+Native decoding or transaction failures raise ``VelrError``. PyArrow
 is not required. IPC streams are unsupported, and the logical name must be a
 NUL-free string. Transaction-local bindings end with the transaction.
 
@@ -2658,8 +2638,8 @@ Bind NumPy columns for queries within this transaction.
 
 Input shapes, ``names``, and optional PyArrow ``types`` follow
 :meth:`Velr.bind_numpy`. Requires NumPy/PyArrow and returns ``None``. Shape
-validation and binding failures raise ``VelrError``; conversion errors
-propagate.
+validation follows :meth:`Velr.bind_numpy`. Binding failures raise
+``VelrError`` and conversion errors propagate.
 
 #### velr.driver.VelrTx.bind_records
 

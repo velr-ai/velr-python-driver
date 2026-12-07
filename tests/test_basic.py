@@ -1062,6 +1062,64 @@ def test_query_params_preserve_string_values():
         assert got[0][1].data == b"MATCH (n) RETURN n"
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        94.08797800917101,
+        -0.0,
+        float.fromhex("0x0.0000000000001p-1022"),
+        float.fromhex("0x1.fffffffffffffp+1023"),
+    ],
+    ids=["one-ulp-regression", "negative-zero", "smallest-subnormal", "largest-finite"],
+)
+def test_query_params_round_trip_nested_floats(value):
+    with Velr.open(None) as db:
+        with db.exec_one(
+            "RETURN $scalar AS scalar, $mapping.values[0] AS fromMap, "
+            "$sequence[0] AS fromList, $rows[0].item.value AS fromRowMap, "
+            "$rows[0].values[0] AS fromRowList",
+            params={
+                "scalar": value,
+                "mapping": {"values": [value]},
+                "sequence": [value],
+                "rows": [{"item": {"value": value}, "values": [value]}],
+            },
+        ) as table:
+            [row] = table.to_rows()
+
+    assert [actual.hex() for actual in row] == [value.hex()] * 5
+
+
+def test_query_params_alternate_list_membership():
+    query = (
+        "WITH $first AS a, $second AS b UNWIND [1, 2, 3] AS x "
+        "RETURN x, x IN a, x IN b ORDER BY x"
+    )
+    with Velr.open(None) as db:
+        with db.exec_one(query, params={"first": [1, None], "second": [2]}) as table:
+            assert table.to_rows() == [[1, True, False], [2, None, True], [3, None, False]]
+        with db.exec_one(query, params={"first": [2], "second": [1, None]}) as table:
+            assert table.to_rows() == [[1, False, True], [2, True, None], [3, False, None]]
+
+
+def test_short_integer_membership_preserves_exact_comparisons():
+    members = [-(2**63), -2, 2**53 + 1, 2**63 - 1, None]
+    values = [float(-(2**63)), -2.0, 2**53 + 1, float(2**53), float(2**63), "-2", True, None]
+    with Velr.open(None) as db:
+        with db.exec_one(
+            "UNWIND $values AS x RETURN x IN $members",
+            params={"values": values, "members": members},
+        ) as table:
+            assert table.to_rows() == [[True], [True], [True], [None], [None], [None], [None], [None]]
+        db.run("CREATE (:Entry {value:-2}), (:Entry {value:2}), (:Entry)")
+        with db.exec_one(
+            "MATCH (n:Entry) WHERE CASE WHEN n.value IN $members THEN true ELSE false END "
+            "RETURN n.value, CASE WHEN n.value IN $members THEN 1 ELSE 0 END",
+            params={"members": members},
+        ) as table:
+            assert table.to_rows() == [[-2, 1]]
+
+
 def test_query_params_projected_list_of_maps_imports_extra_fields():
     with Velr.open(None) as db:
         rows = [
