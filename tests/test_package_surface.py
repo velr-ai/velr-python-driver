@@ -31,6 +31,7 @@ def driver_wheel_members(checker, *, source=None):
     licenses = {DIST_INFO + "licenses/" + name: name for name in ("LICENSE", "LICENSE.runtime")}
     files = {wheel: (source / path).read_bytes() if source else b"reviewed public fixture"
              for wheel, path in {**bindings, **docs, **licenses}.items()}
+    files["velr/py.typed"] = b""
     files[DIST_INFO + "METADATA"] = b"Metadata-Version: 2.4\nName: velr\nVersion: 0.0.0\n"
     files[DIST_INFO + "WHEEL"] = b"Wheel-Version: 1.0\nRoot-Is-Purelib: false\n"
     files[DIST_INFO + "RECORD"] = b""
@@ -101,11 +102,13 @@ def test_wheel_guard_requires_the_guides_examples_and_linked_licenses(tmp_path):
 
     write_wheel(wheel, files)
     assert checker.check_wheel(wheel) == []
+    del files["velr/py.typed"]
     del files[DOCS_PREFIX + "GUIDE.md"]
     del files[DOCS_PREFIX + "examples/basic_query.py"]
     del files[DOCS_PREFIX + "LICENSE.runtime"]
     write_wheel(wheel, files)
     errors = checker.check_wheel(wheel)
+    assert any("velr/py.typed" in error for error in errors)
     assert any("Missing packaged documentation: GUIDE.md" in error for error in errors)
     assert any("Missing packaged documentation: examples/basic_query.py" in error for error in errors)
     assert any("Missing packaged documentation: LICENSE.runtime" in error for error in errors)

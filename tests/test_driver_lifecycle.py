@@ -162,7 +162,7 @@ def test_exhausted_stream_returns_none_while_connection_is_open():
 
 def test_table_close_closes_open_rows():
     with Velr.open(None) as db:
-        t = db.exec_one(ONE_ROW)
+        t = db.exec_one("UNWIND range(1,100) AS v RETURN v")
         rows = t.iter_rows()
 
         row = next(rows)
@@ -170,7 +170,7 @@ def test_table_close_closes_open_rows():
 
         t.close()
 
-        with pytest.raises(StopIteration):
+        with pytest.raises(VelrError, match="table already closed"):
             next(rows)
 
 

@@ -13,9 +13,9 @@ import zipfile
 
 DRIVER_FILES = frozenset({
     "velr/__init__.py", "velr/_ffi.py", "velr/_vendor/__init__.py", "velr/driver.py",
-    "velr/guide.py", "velr/query_language.py",
+    "velr/guide.py", "velr/query_language.py", "velr/py.typed",
 })
-OPTIONAL_DRIVER_FILES = frozenset({"velr/extensions.py", "velr/py.typed"})
+OPTIONAL_DRIVER_FILES = frozenset({"velr/extensions.py"})
 DOCUMENTATION_FILES = (
     "README.md", "GUIDE.md", "QUERY_LANGUAGE.md", "API_REFERENCE.md", "LICENSE",
     "LICENSE.runtime", "examples/basic_query.py", "examples/txn_savepoints.py",

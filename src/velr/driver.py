@@ -69,6 +69,8 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from numbers import Integral
 from functools import partial, wraps
 from itertools import repeat
 from operator import index as _index, is_
@@ -76,6 +78,8 @@ from threading import Lock, RLock, get_ident, local
 from typing import Any, List, NamedTuple, Optional, TYPE_CHECKING
 import json
 import math
+import os
+import re
 import struct
 import sys
 import warnings
@@ -107,6 +111,48 @@ def _encode_text(value: str, argument: str, *, nonempty: bool = False) -> bytes:
         return str.encode(value, "utf-8")
     except UnicodeEncodeError as error:
         raise ValueError(f"{argument} must be valid UTF-8 text") from error
+
+
+def _encode_path(path: str | os.PathLike) -> bytes:
+    if isinstance(path, os.PathLike):
+        path = os.fsdecode(path)
+    return _encode_text(path, "path")
+
+
+# Velr emits canonical ISO durations with a signed value for each component.
+_TIMEDELTA = re.compile(
+    r"P(?:(?P<days>-?[0-9]+)D)?(?:T(?:(?P<hours>-?[0-9]+)H)?"
+    r"(?:(?P<minutes>-?[0-9]+)M)?(?:(?P<seconds>-?[0-9]+)(?:\.(?P<fraction>[0-9]+))?S)?)?"
+)
+
+
+def _parse_temporal_cell(value: str, target: type):
+    if target is date:
+        return date.fromisoformat(value)
+    if target is datetime:
+        stamp, bracket, zone = value.partition("[")
+        fraction = re.search(r"T[0-9:]+\.([0-9]+)", stamp)
+        if fraction and fraction[1][6:].strip("0"):
+            raise ValueError("datetime has sub-microsecond precision")
+        result = datetime.fromisoformat(stamp)
+        if bracket:
+            from zoneinfo import ZoneInfo
+            if result.utcoffset() is None or not zone.endswith("]"):
+                raise ValueError("expected an offset and a closing bracket for named timezone")
+            result = result.astimezone(ZoneInfo(zone[:-1]))
+        return result
+    match = _TIMEDELTA.fullmatch(value)
+    if not match or not any(match.groupdict().values()):
+        raise ValueError("timedelta requires a duration representable in days and elapsed time")
+    fraction = match["fraction"] or ""
+    if fraction[6:].strip("0"):
+        raise ValueError("duration has sub-microsecond precision")
+    micros = int(fraction.ljust(6, "0")[:6])
+    if (match["seconds"] or "").startswith("-"):
+        micros = -micros
+    return timedelta(days=int(match["days"] or 0), hours=int(match["hours"] or 0),
+                     minutes=int(match["minutes"] or 0), seconds=int(match["seconds"] or 0),
+                     microseconds=micros)
 
 
 def _explain_index(value: int, argument: str) -> int:
@@ -1229,12 +1275,14 @@ class _ChildHandles:
     def discard(self, child) -> None:
         self._refs.pop(id(child), None)
 
-    def close(self) -> None:
+    def close(self, *, parent_table=False) -> None:
         if not self._refs:
             return
         for ref in list(self._refs.values()):
             child = ref()
             if child is not None:
+                if parent_table:
+                    child._table_closed = True
                 child.close()
         if self._refs:
             raise HandleStateError("Velr has live handles awaiting cleanup on this thread", detail="PendingHandleCleanup")
@@ -1363,7 +1411,8 @@ def _validate_query_param_name(name: str) -> None:
 def _json_param_value(value: Any, depth: int = 0) -> Any:
     if value is None or isinstance(value, (bool, str)):
         return value
-    if isinstance(value, int) and not isinstance(value, bool):
+    if isinstance(value, Integral):
+        value = int(value)
         if value < -(2**63) or value > 2**63 - 1:
             raise ValueError("integer query parameters must fit Cypher INTEGER")
         return value
@@ -1470,7 +1519,8 @@ def _fill_param_cell(cell, value: Any, backing: list, row_index: int, column: st
     elif isinstance(value, bool):
         cell.ty = lib.VELR_BOOL
         cell.i64_ = 1 if value else 0
-    elif isinstance(value, int):
+    elif isinstance(value, Integral):
+        value = int(value)
         if value < _I64_MIN or value > _I64_MAX:
             raise ValueError(f"query parameter row {row_index}.{column} is outside signed 64-bit range")
         cell.ty = lib.VELR_INT64
@@ -1524,7 +1574,8 @@ def _write_packed_param_cell(
         cell_types[cell_index] = lib.VELR_BOOL
         i64_values[cell_index] = 1 if value else 0
         return True
-    if isinstance(value, int):
+    if isinstance(value, Integral):
+        value = int(value)
         if value < _I64_MIN or value > _I64_MAX:
             raise ValueError(f"query parameter row {row_index}.{column} is outside signed 64-bit range")
         cell_types[cell_index] = lib.VELR_INT64
@@ -1786,7 +1837,8 @@ def _set_query_param(
         rc = _runtime_symbol("velr_query_params_set_null")(handle, name_view, out_err)
     elif isinstance(value, bool):
         rc = _runtime_symbol("velr_query_params_set_bool")(handle, name_view, int(value), out_err)
-    elif isinstance(value, int):
+    elif isinstance(value, Integral):
+        value = int(value)
         if value < -(2**63) or value > 2**63 - 1:
             raise ValueError("integer query parameters must fit Cypher INTEGER")
         rc = _runtime_symbol("velr_query_params_set_i64")(handle, name_view, value, out_err)
@@ -1798,6 +1850,19 @@ def _set_query_param(
         value_view, value_buf = _strview(value.encode("utf-8"))
         rc = _runtime_symbol("velr_query_params_set_text")(handle, name_view, value_view, out_err)
         _ = value_buf
+    elif isinstance(value, date):
+        kind = 0
+        iso = value.isoformat()
+        if isinstance(value, datetime):
+            kind = 1 if value.utcoffset() is None else 2
+            zone = getattr(value.tzinfo, "key", None)
+            if kind == 2 and zone:
+                iso += f"[{zone}]"
+        temporal_view, temporal_buf = _strview(iso.encode("utf-8"))
+        rc = _runtime_symbol("velr_query_params_set_temporal")(
+            handle, name_view, kind, temporal_view, out_err
+        )
+        _ = temporal_buf
     elif _is_list_of_query_maps(value) and (row_map_columns is not None or len(value) > 0):
         _set_query_param_row_maps(handle, name_view, value, row_map_columns)
         _ = name_buf
@@ -2966,9 +3031,10 @@ class Velr(_NativeHandle):
     @classmethod
     def open(
         cls,
-        path: Optional[str] = None,
+        path: str | os.PathLike | None = None,
         *,
         extensions: Sequence[Extension] = (),
+        busy_timeout_ms: int | None = None,
     ) -> "Velr":
         """Open a writable in-memory or file-backed Velr database.
 
@@ -2976,9 +3042,9 @@ class Velr(_NativeHandle):
         ----------
         path:
             A NUL-free Unicode ``str`` path, or ``None`` (the default) or ``":memory:"``
-            for a private in-memory database. Convert filesystem path objects with
-            ``str(path)`` before calling. A file path opens an existing database or
-            creates one; its parent directory must exist.
+            for a private in-memory database. Filesystem path objects are accepted.
+            A file path opens an existing database or creates one in an existing
+            parent directory.
             An uninitialized SQLite file containing tables or other schema objects
             is rejected without changing its contents or journal mode.
         extensions:
@@ -2987,7 +3053,11 @@ class Velr(_NativeHandle):
             ``extensions=[velr_gds.Gds()]``. Extensions load in the current
             process and make their procedures available to ordinary Cypher.
             The named graph catalog and its memory budget belong to this
-            connection. This option is available on ``open()``.
+            connection.
+        busy_timeout_ms:
+            Maximum lock wait in milliseconds while opening the database or running queries.
+            Use zero to fail immediately. The default is 5000. Values outside
+            0 through 2147483647 raise ValueError.
 
         Returns
         -------
@@ -3002,13 +3072,23 @@ class Velr(_NativeHandle):
         A path of the wrong type raises ``TypeError``. Invalid UTF-8 text or a
         NUL in the path raises ``ValueError``.
         """
+        if busy_timeout_ms is not None:
+            if isinstance(busy_timeout_ms, bool) or not isinstance(busy_timeout_ms, int):
+                raise TypeError("busy_timeout_ms must be an integer")
+            if not 0 <= busy_timeout_ms <= 2**31 - 1:
+                raise ValueError("busy_timeout_ms must be between 0 and 2147483647")
+        return cls._open(path, extensions, readonly=False, busy_timeout_ms=busy_timeout_ms)
+
+    @classmethod
+    def _open(cls, path, extensions, *, readonly, busy_timeout_ms=None):
         if not isinstance(extensions, Sequence) or isinstance(extensions, (str, bytes, bytearray)):
             raise TypeError("extensions must be a sequence of Extension descriptors")
         out_db = ffi.new("velr_db **")
         out_err = ffi.new("char **")
-        path_arg = _encode_text(path, "path") if path is not None else ffi.NULL
-        if extensions:
-            descriptors = tuple(extensions)
+        path_arg = _encode_path(path) if path is not None or readonly else ffi.NULL
+        configs = ffi.NULL
+        descriptors = tuple(extensions)
+        if descriptors:
             if not all(isinstance(extension, Extension) for extension in descriptors):
                 raise TypeError("extensions must contain only Extension descriptors")
             paths = [ffi.new("char[]", str(extension.library_path).encode("utf-8"))
@@ -3017,10 +3097,17 @@ class Velr(_NativeHandle):
                 (library, extension.memory_limit_bytes)
                 for library, extension in zip(paths, descriptors, strict=True)
             ])
-            open_with_extensions = _runtime_symbol("velr_open_with_extensions")
-            rc = open_with_extensions(path_arg, configs, len(descriptors), out_db, out_err)
+        if busy_timeout_ms is not None:
+            rc = _runtime_symbol("velr_open_with_busy_timeout")(
+                path_arg, configs, len(descriptors), busy_timeout_ms, out_db, out_err
+            )
+        elif descriptors:
+            name = ("velr_open_existing_readonly_with_extensions" if readonly
+                    else "velr_open_with_extensions")
+            rc = _runtime_symbol(name)(path_arg, configs, len(descriptors), out_db, out_err)
         else:
-            rc = lib.velr_open(path_arg, out_db, out_err)
+            open_db = lib.velr_open_existing_readonly if readonly else lib.velr_open
+            rc = open_db(path_arg, out_db, out_err)
         _check(rc, out_err)
         if out_db[0] == ffi.NULL:
             raise VelrError("velr_open returned null db")
@@ -3029,7 +3116,7 @@ class Velr(_NativeHandle):
     @classmethod
     def create(
         cls,
-        path: Optional[str] = None,
+        path: str | os.PathLike | None = None,
         *,
         inline_edge_properties: Sequence[str] = (),
     ) -> "Velr":
@@ -3037,7 +3124,7 @@ class Velr(_NativeHandle):
 
         Pass a new NUL-free ``str`` file path with an existing parent directory, or
         use ``None`` (the default) or ``":memory:"`` for a private in-memory database.
-        Convert filesystem path objects to ``str`` first. An existing destination
+        Filesystem path objects are accepted. An existing destination
         raises ``VelrError`` and is never overwritten. Close the returned
         connection or use it in a ``with`` block.
 
@@ -3069,7 +3156,7 @@ class Velr(_NativeHandle):
         out_db = ffi.new("velr_db **")
         out_err = ffi.new("char **")
         rc = _runtime_symbol("velr_create")(
-            _encode_text(path, "path") if path is not None else ffi.NULL,
+            _encode_path(path) if path is not None else ffi.NULL,
             names_ptr,
             len(names),
             out_db,
@@ -3111,11 +3198,12 @@ class Velr(_NativeHandle):
             lib.velr_string_free(out_json[0])
 
     @classmethod
-    def open_readonly(cls, path: str) -> "Velr":
+    def open_readonly(cls, path: str | os.PathLike, *, extensions: Sequence[Extension] = ()) -> "Velr":
         """Open an existing file-backed database without modifying it.
 
         ``path`` must be a NUL-free Unicode ``str`` naming an existing, initialized
-        Velr database. Convert filesystem path objects with ``str(path)``. Opening never
+        Velr database. Filesystem path objects are accepted. Pass trusted native
+        extensions to use their read procedures. Opening never
         creates, initializes, migrates, or repairs the file. Supported older formats
         require explicit migration through a writable connection before graph queries
         or transactions; reopen read-only connections after migration.
@@ -3125,17 +3213,7 @@ class Velr(_NativeHandle):
         A path of the wrong type raises ``TypeError``. Invalid UTF-8 text or a
         NUL in the path raises ``ValueError``.
         """
-        out_db = ffi.new("velr_db **")
-        out_err = ffi.new("char **")
-        rc = lib.velr_open_existing_readonly(
-            _encode_text(path, "path"),
-            out_db,
-            out_err,
-        )
-        _check(rc, out_err)
-        if out_db[0] == ffi.NULL:
-            raise VelrError("velr_open_existing_readonly returned null db")
-        return cls(out_db[0])
+        return cls._open(path, extensions, readonly=True)
 
     @_connection_operation
     def schema_version(self) -> int:
@@ -3373,8 +3451,10 @@ class Velr(_NativeHandle):
         ``None``, booleans, signed 64-bit integers, finite floats, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-        levels. Convert other Python values to these accepted types; construct
-        temporal/spatial Cypher values in the query with bound strings or maps.
+        levels. Named scalar parameters also accept Python date and datetime values.
+        Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+        and ZoneInfo name. Integral values, including NumPy integers, must fit a
+        signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
         ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
         script.
@@ -3463,8 +3543,10 @@ class Velr(_NativeHandle):
         ``None``, booleans, signed 64-bit integers, finite floats, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-        levels. Convert other Python values to these accepted types; construct
-        temporal/spatial Cypher values in the query with bound strings or maps.
+        levels. Named scalar parameters also accept Python date and datetime values.
+        Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+        and ZoneInfo name. Integral values, including NumPy integers, must fit a
+        signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
         ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
         script.
@@ -3562,8 +3644,10 @@ class Velr(_NativeHandle):
         ``None``, booleans, signed 64-bit integers, finite floats, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-        levels. Convert other Python values to these accepted types; construct
-        temporal/spatial Cypher values in the query with bound strings or maps.
+        levels. Named scalar parameters also accept Python date and datetime values.
+        Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+        and ZoneInfo name. Integral values, including NumPy integers, must fit a
+        signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
         ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
         script.
@@ -3766,7 +3850,10 @@ class Velr(_NativeHandle):
                         pass
                 raise
 
-    def to_records(self, cypher: str, columns=None):
+    def to_records(
+        self, cypher: str, columns=None, *, params: Mapping[str, Any] | None = None,
+        temporal_columns: Mapping[str, type] | None = None,
+    ):
         """Execute a query and return the last table as ``list[dict]``.
 
         Return ``[]`` when the query produces no tables. Dictionaries use unique
@@ -3774,15 +3861,12 @@ class Velr(_NativeHandle):
         ``RETURN``. Queries with duplicate aliases raise ``VelrError``. Values remain
         usable after the query handles close. ``columns`` follows
         :meth:`Table.to_rows` and selects TEXT columns to JSON-decode, not a result
-        projection. Use ``exec_one(...).to_records()`` when passing query parameters
-        or a result cap.
-
-        Accepts query text only; these convenience methods have no ``params``,
-        ``max_result_rows``, ``timeout``, or ``cancellation`` arguments. Use
-        ``exec_one(...).to_records()`` when controls are required. Earlier result
-        tables of a script are consumed and discarded; all statements still execute.
+        projection. Supply named Cypher parameters in ``params`` as for ``exec()``.
+        For a script, all statements execute and the last result table is returned.
+        Pass ``temporal_columns`` as for ``Table.to_records()`` to convert named
+        date, datetime, or duration projections into Python temporal objects.
         """
-        with self.exec(cypher) as st:
+        with self.exec(cypher, params=params) as st:
             last: Table | None = None
             try:
                 while True:
@@ -3809,7 +3893,7 @@ class Velr(_NativeHandle):
                     return []
 
                 try:
-                    return last.to_records(columns=columns)
+                    return last.to_records(columns=columns, temporal_columns=temporal_columns)
                 finally:
                     last.close()
 
@@ -3880,7 +3964,10 @@ class Velr(_NativeHandle):
         PyArrow. Use a nonempty NUL-free ``str`` for ``logical`` and unique string
         column names. All columns must have equal total row counts. Each chunked column must
         contain at least one chunk. Binding makes input available to queries; it
-        does not insert graph nodes or relationships. Returns ``None``. Imported
+        does not insert graph nodes or relationships. Arrow timestamp columns bind
+        as Cypher local datetimes, or zoned datetimes when they carry a timezone.
+        Seconds, milliseconds, microseconds and nanoseconds retain their precision.
+        Returns ``None``. Imported
         data stays available without retaining the original Python references,
         but treat its underlying arrays as immutable while bound.
 
@@ -3965,7 +4052,8 @@ class Velr(_NativeHandle):
         Requires pandas and PyArrow. ``index=False`` excludes the dataframe index;
         set it to ``True`` to include it. ``jsonify_objects=True`` serializes nested
         object values as JSON strings and stringifies unsupported objects before
-        conversion. Set it to ``False`` to use PyArrow's conversion directly.
+        conversion. Datetime columns preserve their timezone and precision.
+        Set it to ``False`` to use PyArrow's conversion directly.
         ``None``/NaN values remain null-like. Non-string dataframe column names
         are converted to strings. Duplicate resulting names raise ``ValueError``.
         A non-DataFrame ``df`` raises ``TypeError``. ``schema`` optionally supplies a ``pyarrow.Schema``
@@ -4379,7 +4467,7 @@ class Table(_NativeHandle):
             pass
 
     def _close_children_first(self) -> None:
-        self._children.close()
+        self._children.close(parent_table=True)
 
     def _to_ipc_foreign(self) -> _ForeignIPC:
         """Export this table as a runtime-owned Arrow IPC buffer."""
@@ -4713,7 +4801,7 @@ class Table(_NativeHandle):
             )
         return self._to_rows_fallback(json_text_columns=columns)
 
-    def to_records(self, columns=None):
+    def to_records(self, columns=None, *, temporal_columns: Mapping[str, type] | None = None):
         """Return the table as plain Python dict records.
 
         This materializes the result as a list of dictionaries keyed by result
@@ -4726,6 +4814,14 @@ class Table(_NativeHandle):
         and can decode selected serialized list/map text columns into Python
         values.
 
+        By default, temporal results use ISO strings. To convert selected columns,
+        pass a mapping such as ``temporal_columns={"born": date, "at": datetime,
+        "elapsed": timedelta}`` using classes from the datetime module. Nulls remain
+        None. Calendar months, sub-microsecond precision, and values outside the
+        Python type's range raise an error during conversion. Named time zones
+        use Python's IANA zone database. Install the ``tzdata`` package when
+        the system does not provide it.
+
         Duplicate result column names raise ``ValueError``; a closed table raises
         ``VelrError``. Selected TEXT-column validation and JSON errors follow
         ``to_rows()``.
@@ -4733,7 +4829,22 @@ class Table(_NativeHandle):
         a table is created; give projected expressions unique aliases in ``RETURN``.
         """
         fields = self._record_fields()
-        return [dict(zip(fields, row)) for row in self.to_rows(columns=columns)]
+        conversions = []
+        if temporal_columns is not None:
+            if not isinstance(temporal_columns, Mapping):
+                raise TypeError("temporal_columns must map column names to Python temporal types")
+            for name, target in temporal_columns.items():
+                if name not in fields:
+                    raise ValueError(f"unknown temporal column {name!r}")
+                if target not in (date, datetime, timedelta):
+                    raise TypeError("temporal_columns accepts date, datetime, or timedelta")
+                conversions.append((name, target))
+        records = [dict(zip(fields, row)) for row in self.to_rows(columns=columns)]
+        for name, target in conversions:
+            for record in records:
+                if record[name] is not None:
+                    record[name] = _parse_temporal_cell(record[name], target)
+        return records
 
     def write_ipc_to(self, fileobj) -> int:
         """Write Arrow IPC file bytes to an open binary file-like object.
@@ -4795,7 +4906,7 @@ class Table(_NativeHandle):
 
         Returns a :class:`Rows` handle. Use ``with table.iter_rows() as rows`` when
         stopping early; exhausting it closes the iterator automatically. Closing the
-        table closes its row iterators. Fetch failures raise ``VelrError``.
+        table invalidates its active row iterators. Further reads raise HandleStateError. Fetch failures raise ``VelrError``.
         Iteration observes the query's original deadline and cancellation token.
         """
         self._ensure_open()
@@ -4961,12 +5072,13 @@ class Rows(_NativeHandle):
     """
 
     __slots__ = (
-        "_rows", "_ncols", "_buf", "_written", "_parent", "_json_columns", "__weakref__",
+        "_rows", "_ncols", "_buf", "_written", "_parent", "_json_columns", "_table_closed", "__weakref__",
     )
 
     def __init__(self, rows_cdata, ncols: int, parent: "Table"):
         """@private"""
         self._rows = rows_cdata
+        self._table_closed = False
         self._ncols = ncols
         self._buf = ffi.new("velr_cell[]", ncols)
         self._written = ffi.new("size_t *")
@@ -4982,7 +5094,8 @@ class Rows(_NativeHandle):
         """Return the next row as a tuple of copied :class:`Cell` objects.
 
         Raise ``StopIteration`` and close the iterator at end-of-results or when
-        already closed. Query/fetch errors raise ``VelrError``. Returned cells remain
+        closed explicitly. Reading after the parent table closed an active iterator
+        raises HandleStateError. Query/fetch errors raise ``VelrError``. Returned cells remain
         usable after further iteration and after parent handles close.
         """
         n = self._next_row_cell_count()
@@ -5041,6 +5154,8 @@ class Rows(_NativeHandle):
     def _next_row_cell_count(self) -> int:
         self._check_thread()
         if self._rows == ffi.NULL:
+            if self._table_closed:
+                raise HandleStateError("table already closed", detail="ClosedTable")
             raise StopIteration
 
         out_err = ffi.new("char **")
@@ -5690,8 +5805,10 @@ class VelrTx(_NativeHandle):
         ``None``, booleans, signed 64-bit integers, finite floats, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-        levels. Convert other Python values to these accepted types; construct
-        temporal/spatial Cypher values in the query with bound strings or maps.
+        levels. Named scalar parameters also accept Python date and datetime values.
+        Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+        and ZoneInfo name. Integral values, including NumPy integers, must fit a
+        signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
         ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
         script.
@@ -5759,8 +5876,10 @@ class VelrTx(_NativeHandle):
         ``None``, booleans, signed 64-bit integers, finite floats, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-        levels. Convert other Python values to these accepted types; construct
-        temporal/spatial Cypher values in the query with bound strings or maps.
+        levels. Named scalar parameters also accept Python date and datetime values.
+        Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+        and ZoneInfo name. Integral values, including NumPy integers, must fit a
+        signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
         ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
         script.
@@ -5831,8 +5950,10 @@ class VelrTx(_NativeHandle):
         ``None``, booleans, signed 64-bit integers, finite floats, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-        levels. Convert other Python values to these accepted types; construct
-        temporal/spatial Cypher values in the query with bound strings or maps.
+        levels. Named scalar parameters also accept Python date and datetime values.
+        Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+        and ZoneInfo name. Integral values, including NumPy integers, must fit a
+        signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
         ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
         script.

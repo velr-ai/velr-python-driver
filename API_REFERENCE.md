@@ -838,7 +838,7 @@ methods rather than calling the handle classes' constructors directly.
 
 ```python
 @classmethod
-open(path: Optional[str]=None, *, extensions: Sequence[Extension]=()) -> 'Velr'
+open(path: str | os.PathLike | None=None, *, extensions: Sequence[Extension]=(), busy_timeout_ms: int | None=None) -> 'Velr'
 ```
 
 Open a writable in-memory or file-backed Velr database.
@@ -847,9 +847,9 @@ Parameters
 ----------
 path:
     A NUL-free Unicode ``str`` path, or ``None`` (the default) or ``":memory:"``
-    for a private in-memory database. Convert filesystem path objects with
-    ``str(path)`` before calling. A file path opens an existing database or
-    creates one; its parent directory must exist.
+    for a private in-memory database. Filesystem path objects are accepted.
+    A file path opens an existing database or creates one in an existing
+    parent directory.
     An uninitialized SQLite file containing tables or other schema objects
     is rejected without changing its contents or journal mode.
 extensions:
@@ -858,7 +858,11 @@ extensions:
     ``extensions=[velr_gds.Gds()]``. Extensions load in the current
     process and make their procedures available to ordinary Cypher.
     The named graph catalog and its memory budget belong to this
-    connection. This option is available on ``open()``.
+    connection.
+busy_timeout_ms:
+    Maximum lock wait in milliseconds while opening the database or running queries.
+    Use zero to fail immediately. The default is 5000. Values outside
+    0 through 2147483647 raise ValueError.
 
 Returns
 -------
@@ -877,14 +881,14 @@ NUL in the path raises ``ValueError``.
 
 ```python
 @classmethod
-create(path: Optional[str]=None, *, inline_edge_properties: Sequence[str]=()) -> 'Velr'
+create(path: str | os.PathLike | None=None, *, inline_edge_properties: Sequence[str]=()) -> 'Velr'
 ```
 
 Create a new database and return its open connection.
 
 Pass a new NUL-free ``str`` file path with an existing parent directory, or
 use ``None`` (the default) or ``":memory:"`` for a private in-memory database.
-Convert filesystem path objects to ``str`` first. An existing destination
+Filesystem path objects are accepted. An existing destination
 raises ``VelrError`` and is never overwritten. Close the returned
 connection or use it in a ``with`` block.
 
@@ -921,13 +925,14 @@ Requires the inspection API provided by Velr 0.2.62 or newer.
 
 ```python
 @classmethod
-open_readonly(path: str) -> 'Velr'
+open_readonly(path: str | os.PathLike, *, extensions: Sequence[Extension]=()) -> 'Velr'
 ```
 
 Open an existing file-backed database without modifying it.
 
 ``path`` must be a NUL-free Unicode ``str`` naming an existing, initialized
-Velr database. Convert filesystem path objects with ``str(path)``. Opening never
+Velr database. Filesystem path objects are accepted. Pass trusted native
+extensions to use their read procedures. Opening never
 creates, initializes, migrates, or repairs the file. Supported older formats
 require explicit migration through a writable connection before graph queries
 or transactions; reopen read-only connections after migration.
@@ -1106,8 +1111,10 @@ execution, or skip write side effects.
 ``None``, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
 ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
 script.
@@ -1179,8 +1186,10 @@ with ``max_result_rows=5`` emits at most five rows.
 ``None``, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
 ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
 script.
@@ -1238,8 +1247,10 @@ requires the query to produce exactly one result table, even when
 ``None``, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
 ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
 script.
@@ -1351,7 +1362,7 @@ tables of a script are consumed and discarded; all statements still execute.
 #### velr.driver.Velr.to_records
 
 ```python
-to_records(cypher: str, columns=None)
+to_records(cypher: str, columns=None, *, params: Mapping[str, Any] | None=None, temporal_columns: Mapping[str, type] | None=None)
 ```
 
 Execute a query and return the last table as ``list[dict]``.
@@ -1361,13 +1372,10 @@ result column names; give projected expressions unique aliases in
 ``RETURN``. Queries with duplicate aliases raise ``VelrError``. Values remain
 usable after the query handles close. ``columns`` follows
 :meth:`Table.to_rows` and selects TEXT columns to JSON-decode, not a result
-projection. Use ``exec_one(...).to_records()`` when passing query parameters
-or a result cap.
-
-Accepts query text only; these convenience methods have no ``params``,
-``max_result_rows``, ``timeout``, or ``cancellation`` arguments. Use
-``exec_one(...).to_records()`` when controls are required. Earlier result
-tables of a script are consumed and discarded; all statements still execute.
+projection. Supply named Cypher parameters in ``params`` as for ``exec()``.
+For a script, all statements execute and the last result table is returned.
+Pass ``temporal_columns`` as for ``Table.to_records()`` to convert named
+date, datetime, or duration projections into Python temporal objects.
 
 #### velr.driver.Velr.to_pandas
 
@@ -1426,7 +1434,10 @@ Bind Arrow columns as a named input table for ``BIND('name')``.
 PyArrow. Use a nonempty NUL-free ``str`` for ``logical`` and unique string
 column names. All columns must have equal total row counts. Each chunked column must
 contain at least one chunk. Binding makes input available to queries; it
-does not insert graph nodes or relationships. Returns ``None``. Imported
+does not insert graph nodes or relationships. Arrow timestamp columns bind
+as Cypher local datetimes, or zoned datetimes when they carry a timezone.
+Seconds, milliseconds, microseconds and nanoseconds retain their precision.
+Returns ``None``. Imported
 data stays available without retaining the original Python references,
 but treat its underlying arrays as immutable while bound.
 
@@ -1472,7 +1483,8 @@ Bind a pandas DataFrame as a named Cypher input table.
 Requires pandas and PyArrow. ``index=False`` excludes the dataframe index;
 set it to ``True`` to include it. ``jsonify_objects=True`` serializes nested
 object values as JSON strings and stringifies unsupported objects before
-conversion. Set it to ``False`` to use PyArrow's conversion directly.
+conversion. Datetime columns preserve their timezone and precision.
+Set it to ``False`` to use PyArrow's conversion directly.
 ``None``/NaN values remain null-like. Non-string dataframe column names
 are converted to strings. Duplicate resulting names raise ``ValueError``.
 A non-DataFrame ``df`` raises ``TypeError``. ``schema`` optionally supplies a ``pyarrow.Schema``
@@ -1863,7 +1875,7 @@ raise ``VelrError``.
 #### velr.driver.Table.to_records
 
 ```python
-to_records(columns=None)
+to_records(columns=None, *, temporal_columns: Mapping[str, type] | None=None)
 ```
 
 Return the table as plain Python dict records.
@@ -1877,6 +1889,14 @@ Collected records remain usable after parent handles close. Use
 Result column names must be unique. ``columns`` follows ``to_rows()``
 and can decode selected serialized list/map text columns into Python
 values.
+
+By default, temporal results use ISO strings. To convert selected columns,
+pass a mapping such as ``temporal_columns={"born": date, "at": datetime,
+"elapsed": timedelta}`` using classes from the datetime module. Nulls remain
+None. Calendar months, sub-microsecond precision, and values outside the
+Python type's range raise an error during conversion. Named time zones
+use Python's IANA zone database. Install the ``tzdata`` package when
+the system does not provide it.
 
 Duplicate result column names raise ``ValueError``; a closed table raises
 ``VelrError``. Selected TEXT-column validation and JSON errors follow
@@ -1947,7 +1967,7 @@ query's execution memory or time. Each returned row is a tuple of copied
 
 Returns a :class:`Rows` handle. Use ``with table.iter_rows() as rows`` when
 stopping early; exhausting it closes the iterator automatically. Closing the
-table closes its row iterators. Fetch failures raise ``VelrError``.
+table invalidates its active row iterators. Further reads raise HandleStateError. Fetch failures raise ``VelrError``.
 Iteration observes the query's original deadline and cancellation token.
 
 #### velr.driver.Table.rows
@@ -2062,7 +2082,8 @@ __next__()
 Return the next row as a tuple of copied :class:`Cell` objects.
 
 Raise ``StopIteration`` and close the iterator at end-of-results or when
-already closed. Query/fetch errors raise ``VelrError``. Returned cells remain
+closed explicitly. Reading after the parent table closed an active iterator
+raises HandleStateError. Query/fetch errors raise ``VelrError``. Returned cells remain
 usable after further iteration and after parent handles close.
 
 #### velr.driver.Rows.close
@@ -2219,8 +2240,10 @@ execution, or skip write side effects.
 ``None``, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
 ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
 script.
@@ -2275,8 +2298,10 @@ execution, or skip write side effects.
 ``None``, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
 ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
 script.
@@ -2333,8 +2358,10 @@ with ``max_result_rows=5`` emits at most five rows.
 ``None``, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
 ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
 script.
@@ -2389,8 +2416,10 @@ requires the query to produce exactly one result table, even when
 ``None``, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.
 
 ``cypher`` must be NUL-free Unicode text, optionally a semicolon-separated
 script.

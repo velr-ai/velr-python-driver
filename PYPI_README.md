@@ -10,7 +10,7 @@ for complete argument and lifetime contracts.
 ## Requirements and installation
 
 Python 3.12 or later is required. Prebuilt wheels include the runtime for macOS
-arm64, Linux x86_64/aarch64 with glibc, and Windows x86_64. Install the package:
+arm64, Linux x86_64/aarch64 with glibc 2.28 or newer, and Windows x86_64. Install the package:
 
 ```sh
 python -m pip install 'velr>=0.2.62'
@@ -53,7 +53,8 @@ public driver attribute such as `velr.Velr` loads it when needed.
 
 Install `velr[gds]` to add graph analytics, then open a connection with
 `Velr.open(extensions=[Gds()])` after importing `Gds` from `velr_gds`. Use
-Cypher to project a graph and run algorithms on the same connection.
+Cypher to project a graph and run algorithms on the same connection. For a
+read-only file, use `Velr.open_readonly(path, extensions=[Gds()])`.
 [Velr GDS quick start](https://pypi.org/project/velr-gds/) · [GDS guide](https://velr-ai.github.io/velr-python-driver/gds/guide.html)
 
 ## Queries and results
@@ -62,7 +63,9 @@ Cypher to project a graph and run algorithms on the same connection.
 
 Use `Velr.open()` for a private in-memory database and a filesystem path when
 data must survive the Python process. The parent directory must exist. Paths
-must be NUL-free strings; convert `pathlib.Path` values with `str(path)`. Close
+accept NUL-free strings and filesystem path objects. Use
+`Velr.open(path, busy_timeout_ms=250)` to wait up to 250 milliseconds for a
+competing database lock during opening or query execution. Close
 the writer before reopening the file in read-only mode:
 
 ```python
@@ -168,9 +171,8 @@ with Velr.open() as db:
                 # ['first'] [[1]], then ['second'] [[2]]
 ```
 
-Connection shortcuts such as `db.to_records(query)` collect the final table of
-a script. Use `exec_one(query, params=...).to_records()` inside a table context
-when you need parameters, deadlines, or result caps.
+Use `db.to_records(query, params={"name": "Alice"})` to collect the final table of
+a parameterized query or script. Use `exec_one()` for deadlines and result caps.
 
 ### Row caps, deadlines, and cancellation
 

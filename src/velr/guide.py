@@ -4,7 +4,7 @@ Task guides complement the packaged README, `velr.driver`,
 and `velr.query_language`. Each Python block is a
 complete program with public imports, setup, and cleanup. Run blocks separately.
 File examples create temporary databases; use your application's path when
-retaining data. Paths must be NUL-free strings; convert `pathlib.Path` with `str()`.
+retaining data. Paths accept NUL-free strings and filesystem path objects.
 
 Core query, record, and IPC examples need only Velr. Optional Arrow, pandas,
 Polars, and NumPy examples name their additional requirements in their sections.
@@ -43,7 +43,9 @@ for projection options, algorithm arguments, result columns, and Cypher examples
 Use `$name` in Cypher and omit `$` from `params` keys. Values are bound as data,
 not interpolated query text. Supported values are `None`, booleans, signed
 64-bit integers, finite floats, strings, lists/tuples, and dictionaries with
-string keys. Python integers outside the signed 64-bit range are invalid inputs.
+string keys. Integers must fit in the signed 64-bit range. Pass Python dates
+and datetimes as named parameters. A naive datetime binds as a local datetime.
+An aware datetime keeps its offset and, for ZoneInfo, its zone name.
 
 ```python
 from velr.driver import Velr
@@ -63,10 +65,13 @@ with Velr.open() as db:
 ```
 
 Invalid Python values can raise `TypeError` or `ValueError`. Missing query
-parameters raise `VelrError` with a query diagnostic. Use `exec_one()` when
-passing parameters to result-conversion methods; connection shortcuts such as
-`to_records(cypher)` accept query text and optional JSON-column selection,
-not query parameter or timeout keywords.
+parameters raise `VelrError` with a query diagnostic. Use `db.to_records(cypher, params=...)` to return named results directly.
+Pass `temporal_columns={"born": date, "at": datetime, "elapsed": timedelta}`
+with classes from Python's `datetime` module to convert those projections.
+For named time zones, install `tzdata` when the system has no IANA zone database.
+Calendar-month durations and sub-microsecond precision cannot be represented
+by these Python types. Omit the conversion to retain their full ISO text.
+Use `exec_one()` for deadlines or result caps.
 
 ## Query execution
 
@@ -881,6 +886,8 @@ Requires pandas 2 or newer and PyArrow. Install the `velr[pandas]` extra.
 include it. `jsonify_objects=True` serializes nested object values as JSON text
 and stringifies unsupported objects before conversion. Set it to `False` for
 PyArrow's conversion directly. `schema=` accepts a complete PyArrow schema.
+Datetime columns preserve their precision. Timezone-naive columns bind as Cypher
+local datetimes and timezone-aware columns bind as zoned datetimes.
 
 ```python
 import pandas as pd

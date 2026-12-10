@@ -1,5 +1,6 @@
 include src/velr/_vendor/libvelrc.so src/velr/_vendor/libvelrc.dylib src/velr/_vendor/velrc.dll
 recursive-include src/velr *.py
+include src/velr/py.typed
 include README.md PYPI_README.md GUIDE.md QUERY_LANGUAGE.md API_REFERENCE.md
 include scripts/check_package.py
 include scripts/check_doc_examples.py scripts/doc_examples.json

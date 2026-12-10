@@ -232,6 +232,12 @@ velr_code velr_create(
     char** out_err);
 velr_code velr_inline_edge_properties_json(velr_db* db, char** out_json, char** out_err);
 velr_code velr_open_existing_readonly(const char* path, velr_db** out_db, char** out_err);
+velr_code velr_open_existing_readonly_with_extensions(
+    const char* path, const velr_extension_config* extensions, size_t count,
+    velr_db** out_db, char** out_err);
+velr_code velr_open_with_busy_timeout(
+    const char* path_or_null, const velr_extension_config* extensions, size_t count,
+    int32_t milliseconds, velr_db** out_db, char** out_err);
 void      velr_close(velr_db* db);
 velr_code velr_register_vector_embedder(
     velr_db* db,
@@ -267,6 +273,9 @@ velr_code velr_query_params_set_text(
     velr_strview name,
     velr_strview value,
     char** out_err);
+/* Bind an ISO date (0), local datetime (1), or zoned datetime (2). */
+velr_code velr_query_params_set_temporal(
+    velr_query_params* params, velr_strview name, uint32_t kind, velr_strview value, char** out_err);
 velr_code velr_query_params_set_json(
     velr_query_params* params,
     velr_strview name,

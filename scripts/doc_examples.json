@@ -674,6 +674,16 @@
       "checks": [
         {
           "kind": "output",
+          "match": [[{"bytes": 6, "swapped": "1a 2b"}]]
+        }
+      ]
+    },
+    "QUERY_LANGUAGE.md#strings-and-conversions:2": {
+      "language": "cypher",
+      "kind": "run",
+      "checks": [
+        {
+          "kind": "output",
           "match": [
             [
               {
