@@ -447,6 +447,10 @@ legacy relation source. A string supplied as a query parameter is a scalar.</p>
   <td>Floating-point conversion.</td>
 </tr>
 <tr>
+  <td><code>toFloatList(value)</code></td>
+  <td>Convert a vector or list to a list of floats. Null input returns null. List elements that cannot be converted become null. Other input types raise a type error.</td>
+</tr>
+<tr>
   <td><code>toBoolean(value)</code></td>
   <td>Boolean conversion.</td>
 </tr>
@@ -479,6 +483,14 @@ legacy relation source. A string supplied as a query parameter is a scalar.</p>
   <td>String with matching text replaced.</td>
 </tr>
 <tr>
+  <td><code>text.byteCount(text[, charset])</code></td>
+  <td>Number of UTF-8 bytes as an integer. Omit the charset or pass <code>'UTF-8'</code> or <code>'UTF8'</code> (case-insensitive). Null and non-string arguments raise a type error. Other charsets raise an argument error.</td>
+</tr>
+<tr>
+  <td><code>string.regexReplace(text, pattern, replacement)</code></td>
+  <td>Replace all non-overlapping regex matches, including empty matches. Null in any argument returns null. Other arguments must be strings.</td>
+</tr>
+<tr>
   <td><code>left(text, length)</code>, <code>right(text, length)</code></td>
   <td>Prefix or suffix counted in Unicode code points.</td>
 </tr>
@@ -507,6 +519,21 @@ raise <code>TypeError</code> with <code>toBoolean</code> and return null with <c
 <a href="https://docs.rs/regex/latest/regex/#syntax">Rust regex syntax</a>. Inline flags
 such as <code>(?i)</code> are supported; lookaround and backreferences are unsupported.
 A null or non-string operand returns null. Invalid patterns raise a query error.</p>
+
+<p><code>string.regexReplace</code> uses the same pattern syntax as <code>=~</code> and searches anywhere
+in the text. Replacement templates accept <code>$0</code> for the whole match, <code>$1</code> and
+higher numbers for capture groups, and <code>${name}</code> for a named group. A backslash
+quotes the following replacement character. An unmatched optional group inserts
+an empty string. An invalid replacement reference raises an error when a match
+uses it. Velr handles empty matches at Unicode code-point boundaries.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">RETURN</span><span class="w"> </span><span class="n">text</span><span class="p">.</span><span class="n">byteCount</span><span class="p">(</span><span class="s">'é😀'</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">bytes</span><span class="p">,</span>
+<span class="w">       </span><span class="n">string</span><span class="p">.</span><span class="n">regexReplace</span><span class="p">(</span><span class="s">'a1 b2'</span><span class="p">,</span><span class="w"> </span><span class="s">'([a-z])([0-9])'</span><span class="p">,</span><span class="w"> </span><span class="s">'$2$1'</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">swapped</span>
+</code></pre>
+</div>
+
+<p>This returns <code>6</code> and <code>'1a 2b'</code>.</p>
 
 <div class="pdoc-code codehilite">
 <pre><span></span><code><span class="k">RETURN</span><span class="w"> </span><span class="n">toFloat</span><span class="p">(</span><span class="s">'1.5'</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">number</span><span class="p">,</span><span class="w"> </span><span class="n">toBoolean</span><span class="p">(</span><span class="s">'true'</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">enabled</span><span class="p">,</span>
@@ -697,8 +724,10 @@ types raise <code>TypeError</code>; invalid percentiles raise <code>ArgumentErro
 </tbody>
 </table>
 
-<p>Temporal component names are case-insensitive: <code>epochseconds</code> and <code>epochSeconds</code>
-refer to the same component. For truncation, supply <code>{}</code> when no overrides are
+<p>Temporal component names are case-insensitive. <code>dayOfWeek</code> and <code>weekDay</code> both
+return the ISO weekday, from 1 for Monday to 7 for Sunday. Reading an unknown
+component from a temporal value raises an error naming the component.
+For truncation, supply <code>{}</code> when no overrides are
 needed. Named timezones can be passed through a map such as
 <code>datetime({timezone: 'Etc/UTC'})</code>.</p>
 
@@ -821,6 +850,10 @@ additional query clauses to expand or filter the search results.</p>
 value and provide repair guidance. Use <code>SHOW INDEXES</code> to check an index's name
 and family; choose <code>VECTOR INDEX</code> or <code>FULLTEXT INDEX</code> accordingly.</p>
 
+<p>For range indexes created by older releases that did not record the declared
+label or relationship type, <code>SHOW INDEXES</code> returns null for <code>labelsOrTypes</code>.
+To record the target, recreate the index using its original Cypher declaration.</p>
+
 <h3 id="fulltext-search">Fulltext search</h3>
 
 <div class="pdoc-code codehilite">
@@ -834,7 +867,7 @@ and family; choose <code>VECTOR INDEX</code> or <code>FULLTEXT INDEX</code> acco
 </div>
 
 <p>Search text supports terms, quoted phrases, property scoping (<code>title:graph</code>),
-<code>AND</code>/<code>OR</code> and grouping, required/excluded terms (<code>+graph -draft</code>), phrase slop
+<code>AND</code>/<code>OR</code> and grouping, exclusions (<code>graph AND NOT draft</code> or <code>+graph -draft</code>), phrase slop
 (<code>"vector search"~2</code>), term prefixes (<code>vec*</code>), phrase prefixes
 (<code>"vector sea"*</code>), boosts (<code>title:graph^2.0</code>), and <code>*</code> to match all indexed nodes.
 Adjacent terms use <code>OR</code>. A field scope applies to the next term or phrase only.

@@ -75,7 +75,7 @@
 and <a href="../velr/query_language.html">query language reference</a>. Each Python block is a
 complete program with public imports, setup, and cleanup. Run blocks separately.
 File examples create temporary databases; use your application's path when
-retaining data. Paths must be NUL-free strings; convert <code>pathlib.Path</code> with <code>str()</code>.</p>
+retaining data. Paths accept NUL-free strings and filesystem path objects.</p>
 
 <p>Core query, record, and IPC examples need only Velr. Optional Arrow, pandas,
 Polars, and NumPy examples name their additional requirements in their sections.</p>
@@ -116,7 +116,9 @@ for projection options, algorithm arguments, result columns, and Cypher examples
 <p>Use <code>$name</code> in Cypher and omit <code>$</code> from <code>params</code> keys. Values are bound as data,
 not interpolated query text. Supported values are <code>None</code>, booleans, signed
 64-bit integers, finite floats, strings, lists/tuples, and dictionaries with
-string keys. Python integers outside the signed 64-bit range are invalid inputs.</p>
+string keys. Integers must fit in the signed 64-bit range. Pass Python dates
+and datetimes as named parameters. A naive datetime binds as a local datetime.
+An aware datetime keeps its offset and, for ZoneInfo, its zone name.</p>
 
 <div class="pdoc-code codehilite">
 <pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn"><a href="driver.html">velr.driver</a></span><span class="w"> </span><span class="kn">import</span> <span class="n">Velr</span>
@@ -137,10 +139,13 @@ string keys. Python integers outside the signed 64-bit range are invalid inputs.
 </div>
 
 <p>Invalid Python values can raise <code>TypeError</code> or <code>ValueError</code>. Missing query
-parameters raise <code>VelrError</code> with a query diagnostic. Use <code>exec_one()</code> when
-passing parameters to result-conversion methods; connection shortcuts such as
-<code>to_records(cypher)</code> accept query text and optional JSON-column selection,
-not query parameter or timeout keywords.</p>
+parameters raise <code>VelrError</code> with a query diagnostic. Use <code>db.to_records(cypher, params=...)</code> to return named results directly.
+Pass <code>temporal_columns={"born": date, "at": datetime, "elapsed": timedelta}</code>
+with classes from Python's <code>datetime</code> module to convert those projections.
+For named time zones, install <code>tzdata</code> when the system has no IANA zone database.
+Calendar-month durations and sub-microsecond precision cannot be represented
+by these Python types. Omit the conversion to retain their full ISO text.
+Use <code>exec_one()</code> for deadlines or result caps.</p>
 
 <h2 id="query-execution">Query execution</h2>
 
@@ -1046,7 +1051,9 @@ you want retained.</p>
 <code>bind_pandas()</code> excludes the dataframe index by default; set <code>index=True</code> to
 include it. <code>jsonify_objects=True</code> serializes nested object values as JSON text
 and stringifies unsupported objects before conversion. Set it to <code>False</code> for
-PyArrow's conversion directly. <code>schema=</code> accepts a complete PyArrow schema.</p>
+PyArrow's conversion directly. <code>schema=</code> accepts a complete PyArrow schema.
+Datetime columns preserve their precision. Timezone-naive columns bind as Cypher
+local datetimes and timezone-aware columns bind as zoned datetimes.</p>
 
 <div class="pdoc-code codehilite">
 <pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">pandas</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pd</span>

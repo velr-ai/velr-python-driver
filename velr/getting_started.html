@@ -70,7 +70,7 @@ for complete argument and lifetime contracts.</p>
 <h2 id="requirements-and-installation">Requirements and installation</h2>
 
 <p>Python 3.12 or later is required. Prebuilt wheels include the runtime for macOS
-arm64, Linux x86_64/aarch64 with glibc, and Windows x86_64. Install the package:</p>
+arm64, Linux x86_64/aarch64 with glibc 2.28 or newer, and Windows x86_64. Install the package:</p>
 
 <div class="pdoc-code codehilite">
 <pre><span></span><code>python<span class="w"> </span>-m<span class="w"> </span>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'velr&gt;=0.2.62'</span>
@@ -116,7 +116,8 @@ public driver attribute such as <code><a href="../velr.html#Velr">velr.Velr</a><
 
 <p>Install <code>velr[gds]</code> to add graph analytics, then open a connection with
 <code>Velr.open(extensions=[Gds()])</code> after importing <code>Gds</code> from <code>velr_gds</code>. Use
-Cypher to project a graph and run algorithms on the same connection.
+Cypher to project a graph and run algorithms on the same connection. For a
+read-only file, use <code>Velr.open_readonly(path, extensions=[Gds()])</code>.
 <a href="https://pypi.org/project/velr-gds/">Velr GDS quick start</a> · <a href="https://velr-ai.github.io/velr-python-driver/gds/guide.html">GDS guide</a></p>
 
 <h2 id="queries-and-results">Queries and results</h2>
@@ -125,7 +126,9 @@ Cypher to project a graph and run algorithms on the same connection.
 
 <p>Use <code>Velr.open()</code> for a private in-memory database and a filesystem path when
 data must survive the Python process. The parent directory must exist. Paths
-must be NUL-free strings; convert <code>pathlib.Path</code> values with <code>str(path)</code>. Close
+accept NUL-free strings and filesystem path objects. Use
+<code>Velr.open(path, busy_timeout_ms=250)</code> to wait up to 250 milliseconds for a
+competing database lock during opening or query execution. Close
 the writer before reopening the file in read-only mode:</p>
 
 <div class="pdoc-code codehilite">
@@ -261,9 +264,8 @@ table before advancing the stream:</p>
 </code></pre>
 </div>
 
-<p>Connection shortcuts such as <code>db.to_records(query)</code> collect the final table of
-a script. Use <code>exec_one(query, params=...).to_records()</code> inside a table context
-when you need parameters, deadlines, or result caps.</p>
+<p>Use <code>db.to_records(query, params={"name": "Alice"})</code> to collect the final table of
+a parameterized query or script. Use <code>exec_one()</code> for deadlines and result caps.</p>
 
 <h3 id="row-caps-deadlines-and-cancellation">Row caps, deadlines, and cancellation</h3>
 

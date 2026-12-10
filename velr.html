@@ -3217,7 +3217,7 @@ methods rather than calling the handle classes' constructors directly.</p>
                     <div class="decorator decorator-classmethod">@classmethod</div>
 
         <span class="def">def</span>
-        <span class="name">open</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">cls</span>,</span><span class="param">	<span class="n">path</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="o">*</span>,</span><span class="param">	<span class="n">extensions</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n"><a href="#Extension">Extension</a></span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span></span><span class="return-annotation">) -> <span class="n"><a href="#Velr">Velr</a></span>:</span></span>
+        <span class="name">open</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">cls</span>,</span><span class="param">	<span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="o">*</span>,</span><span class="param">	<span class="n">extensions</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n"><a href="#Extension">Extension</a></span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span>,</span><span class="param">	<span class="n">busy_timeout_ms</span><span class="p">:</span> <span class="nb">int</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span></span><span class="return-annotation">) -> <span class="n"><a href="#Velr">Velr</a></span>:</span></span>
 
         
     </div>
@@ -3229,9 +3229,9 @@ methods rather than calling the handle classes' constructors directly.</p>
 
 <ul>
 <li><strong>path:</strong>: A NUL-free Unicode <code>str</code> path, or <code>None</code> (the default) or <code>":memory:"</code>
-for a private in-memory database. Convert filesystem path objects with
-<code>str(path)</code> before calling. A file path opens an existing database or
-creates one; its parent directory must exist.
+for a private in-memory database. Filesystem path objects are accepted.
+A file path opens an existing database or creates one in an existing
+parent directory.
 An uninitialized SQLite file containing tables or other schema objects
 is rejected without changing its contents or journal mode.</li>
 <li><strong>extensions:</strong>: Native extensions to enable on this connection. For GDS, install
@@ -3239,7 +3239,10 @@ the matching <code>velr[gds]</code> release and pass
 <code>extensions=[velr_gds.Gds()]</code>. Extensions load in the current
 process and make their procedures available to ordinary Cypher.
 The named graph catalog and its memory budget belong to this
-connection. This option is available on <code><a href="#Velr.open">open()</a></code>.</li>
+connection.</li>
+<li><strong>busy_timeout_ms:</strong>: Maximum lock wait in milliseconds while opening the database or running queries.
+Use zero to fail immediately. The default is 5000. Values outside
+0 through 2147483647 raise ValueError.</li>
 </ul>
 
 <h6 id="returns">Returns</h6>
@@ -3262,7 +3265,7 @@ connection. This option is available on <code><a href="#Velr.open">open()</a></c
                     <div class="decorator decorator-classmethod">@classmethod</div>
 
         <span class="def">def</span>
-        <span class="name">create</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">cls</span>,</span><span class="param">	<span class="n">path</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="o">*</span>,</span><span class="param">	<span class="n">inline_edge_properties</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span></span><span class="return-annotation">) -> <span class="n"><a href="#Velr">Velr</a></span>:</span></span>
+        <span class="name">create</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">cls</span>,</span><span class="param">	<span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="o">*</span>,</span><span class="param">	<span class="n">inline_edge_properties</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span></span><span class="return-annotation">) -> <span class="n"><a href="#Velr">Velr</a></span>:</span></span>
 
         
     </div>
@@ -3272,7 +3275,7 @@ connection. This option is available on <code><a href="#Velr.open">open()</a></c
 
 <p>Pass a new NUL-free <code>str</code> file path with an existing parent directory, or
 use <code>None</code> (the default) or <code>":memory:"</code> for a private in-memory database.
-Convert filesystem path objects to <code>str</code> first. An existing destination
+Filesystem path objects are accepted. An existing destination
 raises <code><a href="#VelrError">VelrError</a></code> and is never overwritten. Close the returned
 connection or use it in a <code>with</code> block.</p>
 
@@ -3320,7 +3323,7 @@ Requires the inspection API provided by Velr 0.2.62 or newer.</p>
                     <div class="decorator decorator-classmethod">@classmethod</div>
 
         <span class="def">def</span>
-        <span class="name">open_readonly</span><span class="signature pdoc-code condensed">(<span class="param"><span class="bp">cls</span>, </span><span class="param"><span class="n">path</span><span class="p">:</span> <span class="nb">str</span></span><span class="return-annotation">) -> <span class="n"><a href="#Velr">Velr</a></span>:</span></span>
+        <span class="name">open_readonly</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">cls</span>,</span><span class="param">	<span class="n">path</span><span class="p">:</span> <span class="nb">str</span> <span class="o">|</span> <span class="n">os</span><span class="o">.</span><span class="n">PathLike</span>,</span><span class="param">	<span class="o">*</span>,</span><span class="param">	<span class="n">extensions</span><span class="p">:</span> <span class="n">Sequence</span><span class="p">[</span><span class="n"><a href="#Extension">Extension</a></span><span class="p">]</span> <span class="o">=</span> <span class="p">()</span></span><span class="return-annotation">) -> <span class="n"><a href="#Velr">Velr</a></span>:</span></span>
 
         
     </div>
@@ -3329,7 +3332,8 @@ Requires the inspection API provided by Velr 0.2.62 or newer.</p>
             <div class="docstring"><p>Open an existing file-backed database without modifying it.</p>
 
 <p><code>path</code> must be a NUL-free Unicode <code>str</code> naming an existing, initialized
-Velr database. Convert filesystem path objects with <code>str(path)</code>. Opening never
+Velr database. Filesystem path objects are accepted. Pass trusted native
+extensions to use their read procedures. Opening never
 creates, initializes, migrates, or repairs the file. Supported older formats
 require explicit migration through a writable connection before graph queries
 or transactions; reopen read-only connections after migration.</p>
@@ -3548,8 +3552,10 @@ execution, or skip write side effects.</p>
 <code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.</p>
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.</p>
 
 <p><code>cypher</code> must be NUL-free Unicode text, optionally a semicolon-separated
 script.</p>
@@ -3636,8 +3642,10 @@ with <code>max_result_rows=5</code> emits at most five rows.</p>
 <code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.</p>
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.</p>
 
 <p><code>cypher</code> must be NUL-free Unicode text, optionally a semicolon-separated
 script.</p>
@@ -3703,8 +3711,10 @@ requires the query to produce exactly one result table, even when
 <code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.</p>
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.</p>
 
 <p><code>cypher</code> must be NUL-free Unicode text, optionally a semicolon-separated
 script.</p>
@@ -3847,7 +3857,7 @@ tables of a script are consumed and discarded; all statements still execute.</p>
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">to_records</span><span class="signature pdoc-code condensed">(<span class="param"><span class="bp">self</span>, </span><span class="param"><span class="n">cypher</span><span class="p">:</span> <span class="nb">str</span>, </span><span class="param"><span class="n">columns</span><span class="o">=</span><span class="kc">None</span></span><span class="return-annotation">):</span></span>
+        <span class="name">to_records</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">cypher</span><span class="p">:</span> <span class="nb">str</span>,</span><span class="param">	<span class="n">columns</span><span class="o">=</span><span class="kc">None</span>,</span><span class="param">	<span class="o">*</span>,</span><span class="param">	<span class="n">params</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">typing</span><span class="o">.</span><span class="n">Any</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>,</span><span class="param">	<span class="n">temporal_columns</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">type</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span></span><span class="return-annotation">):</span></span>
 
         
     </div>
@@ -3860,13 +3870,10 @@ result column names; give projected expressions unique aliases in
 <code>RETURN</code>. Queries with duplicate aliases raise <code><a href="#VelrError">VelrError</a></code>. Values remain
 usable after the query handles close. <code>columns</code> follows
 <code><a href="#Table.to_rows">Table.to_rows()</a></code> and selects TEXT columns to JSON-decode, not a result
-projection. Use <code>exec_one(...).to_records()</code> when passing query parameters
-or a result cap.</p>
-
-<p>Accepts query text only; these convenience methods have no <code>params</code>,
-<code>max_result_rows</code>, <code>timeout</code>, or <code>cancellation</code> arguments. Use
-<code>exec_one(...).to_records()</code> when controls are required. Earlier result
-tables of a script are consumed and discarded; all statements still execute.</p>
+projection. Supply named Cypher parameters in <code>params</code> as for <code><a href="#Velr.exec">exec()</a></code>.
+For a script, all statements execute and the last result table is returned.
+Pass <code>temporal_columns</code> as for <code><a href="#Table.to_records">Table.to_records()</a></code> to convert named
+date, datetime, or duration projections into Python temporal objects.</p>
 </div>
 
 
@@ -3946,7 +3953,10 @@ Conversion follows <code><a href="#Table.to_pyarrow">Table.to_pyarrow</a></code>
 PyArrow. Use a nonempty NUL-free <code>str</code> for <code>logical</code> and unique string
 column names. All columns must have equal total row counts. Each chunked column must
 contain at least one chunk. Binding makes input available to queries; it
-does not insert graph nodes or relationships. Returns <code>None</code>. Imported
+does not insert graph nodes or relationships. Arrow timestamp columns bind
+as Cypher local datetimes, or zoned datetimes when they carry a timezone.
+Seconds, milliseconds, microseconds and nanoseconds retain their precision.
+Returns <code>None</code>. Imported
 data stays available without retaining the original Python references,
 but treat its underlying arrays as immutable while bound.</p>
 
@@ -4013,7 +4023,8 @@ input immutability, return value, and errors are identical to <code><a href="#Ve
 <p>Requires pandas and PyArrow. <code>index=False</code> excludes the dataframe index;
 set it to <code>True</code> to include it. <code>jsonify_objects=True</code> serializes nested
 object values as JSON strings and stringifies unsupported objects before
-conversion. Set it to <code>False</code> to use PyArrow's conversion directly.
+conversion. Datetime columns preserve their timezone and precision.
+Set it to <code>False</code> to use PyArrow's conversion directly.
 <code>None</code>/NaN values remain null-like. Non-string dataframe column names
 are converted to strings. Duplicate resulting names raise <code>ValueError</code>.
 A non-DataFrame <code>df</code> raises <code>TypeError</code>. <code>schema</code> optionally supplies a <code>pyarrow.Schema</code>
@@ -4526,7 +4537,7 @@ raise <code><a href="#VelrError">VelrError</a></code>.</p>
                                 <div class="attr function">
             
         <span class="def">def</span>
-        <span class="name">to_records</span><span class="signature pdoc-code condensed">(<span class="param"><span class="bp">self</span>, </span><span class="param"><span class="n">columns</span><span class="o">=</span><span class="kc">None</span></span><span class="return-annotation">):</span></span>
+        <span class="name">to_records</span><span class="signature pdoc-code multiline">(<span class="param">	<span class="bp">self</span>,</span><span class="param">	<span class="n">columns</span><span class="o">=</span><span class="kc">None</span>,</span><span class="param">	<span class="o">*</span>,</span><span class="param">	<span class="n">temporal_columns</span><span class="p">:</span> <span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">type</span><span class="p">]</span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span></span><span class="return-annotation">):</span></span>
 
         
     </div>
@@ -4543,6 +4554,14 @@ Collected records remain usable after parent handles close. Use
 <p>Result column names must be unique. <code>columns</code> follows <code><a href="#Table.to_rows">to_rows()</a></code>
 and can decode selected serialized list/map text columns into Python
 values.</p>
+
+<p>By default, temporal results use ISO strings. To convert selected columns,
+pass a mapping such as ``temporal_columns={"born": date, "at": datetime,
+"elapsed": timedelta}`` using classes from the datetime module. Nulls remain
+None. Calendar months, sub-microsecond precision, and values outside the
+Python type's range raise an error during conversion. Named time zones
+use Python's IANA zone database. Install the <code>tzdata</code> package when
+the system does not provide it.</p>
 
 <p>Duplicate result column names raise <code>ValueError</code>; a closed table raises
 <code><a href="#VelrError">VelrError</a></code>. Selected TEXT-column validation and JSON errors follow
@@ -4648,7 +4667,7 @@ query's execution memory or time. Each returned row is a tuple of copied
 
 <p>Returns a <code><a href="#Rows">Rows</a></code> handle. Use <code>with table.iter_rows() as rows</code> when
 stopping early; exhausting it closes the iterator automatically. Closing the
-table closes its row iterators. Fetch failures raise <code><a href="#VelrError">VelrError</a></code>.
+table invalidates its active row iterators. Further reads raise HandleStateError. Fetch failures raise <code><a href="#VelrError">VelrError</a></code>.
 Iteration observes the query's original deadline and cancellation token.</p>
 </div>
 
@@ -4949,8 +4968,10 @@ execution, or skip write side effects.</p>
 <code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.</p>
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.</p>
 
 <p><code>cypher</code> must be NUL-free Unicode text, optionally a semicolon-separated
 script.</p>
@@ -5011,8 +5032,10 @@ execution, or skip write side effects.</p>
 <code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.</p>
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.</p>
 
 <p><code>cypher</code> must be NUL-free Unicode text, optionally a semicolon-separated
 script.</p>
@@ -5077,8 +5100,10 @@ with <code>max_result_rows=5</code> emits at most five rows.</p>
 <code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.</p>
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.</p>
 
 <p><code>cypher</code> must be NUL-free Unicode text, optionally a semicolon-separated
 script.</p>
@@ -5141,8 +5166,10 @@ requires the query to produce exactly one result table, even when
 <code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
-levels. Convert other Python values to these accepted types; construct
-temporal/spatial Cypher values in the query with bound strings or maps.</p>
+levels. Named scalar parameters also accept Python date and datetime values.
+Naive datetimes bind as local datetimes. Aware datetimes retain their offset
+and ZoneInfo name. Integral values, including NumPy integers, must fit a
+signed 64-bit integer. Use bound strings or maps for spatial constructors.</p>
 
 <p><code>cypher</code> must be NUL-free Unicode text, optionally a semicolon-separated
 script.</p>

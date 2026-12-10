@@ -92,7 +92,10 @@ Set <code>Gds(memory_limit_bytes=...)</code> in Python or
 <p>Pass <code>gds.graph.project</code> a name, a node selection, a relationship selection,
 and an optional configuration map. Use a fresh name or drop the existing
 projection before reusing its name. Close open result tables to release any
-memory they retain after a drop.</p>
+memory they retain after a drop. An unknown label selects zero nodes, and an
+unknown relationship type selects zero relationships. To check a selector
+before projection, list database labels with <code>CALL db.labels()</code> or relationship
+types with <code>CALL db.relationshipTypes()</code>.</p>
 
 <ul>
 <li><code>nodeProjection</code> accepts a label, a list of labels, <code>'*'</code> for all nodes, or
@@ -138,8 +141,10 @@ as an alias definition to supply a default for missing values. If you omit
 <code>property</code>, the property name defaults to the alias. Stored weights and
 defaults must be finite numbers. Types can use different source properties and
 defaults under the same alias.</li>
-<li><code>aggregation</code> accepts <code>'NONE'</code> and <code>'DEFAULT'</code>. Both keep parallel
-relationships and self-loops. Set <code>indexInverse: true</code> on a directed type to
+<li><code>aggregation</code> accepts <code>'NONE'</code>, <code>'DEFAULT'</code>, and <code>'SINGLE'</code>. The first two
+retain all relationships. <code>'SINGLE'</code> retains one relationship per endpoint
+pair within the type, using the properties of the first matching relationship.
+On undirected types, either endpoint order belongs to the same pair. Set <code>indexInverse: true</code> on a directed type to
 enable reverse traversal from the same graph in bounded shortest-distance
 queries. Velr builds the reverse index on first use and counts it against the
 connection's GDS memory budget. Omit the option or set it to <code>false</code> on
@@ -612,8 +617,11 @@ participate in the database transaction.</p>
 <p>Call an algorithm with <code>CALL gds.&lt;algorithm&gt;.&lt;mode&gt;(graphName [, configuration])</code>.
 The graph name is a String, and the configuration map normally defaults to
 <code>{}</code>. Supply arguments as literals or parameters. Read-only calls also accept
-expressions over the incoming row. For pathfinding, use <code>id(node)</code> to pass an
-Integer node ID from a preceding <code>MATCH</code>.</p>
+expressions over the incoming row. For pathfinding, pass matched nodes in
+<code>sourceNode</code>, <code>targetNode</code>, or <code>targetNodes</code>, or supply their Integer IDs.
+For example, <code>MATCH (s:Station {code:'A'}), (t:Station {code:'D'})</code> can precede
+`CALL gds.shortestPath.dijkstra.stream('routes', {sourceNode:s, targetNode:t})
+YIELD totalCost RETURN totalCost`.</p>
 
 <table>
 <thead>
@@ -641,7 +649,7 @@ Integer node ID from a preceding <code>MATCH</code>.</p>
 </tr>
 <tr>
   <td><code>&lt;mode&gt;.estimate</code></td>
-  <td>Estimates managed memory for the specified mode and named graph. Use the mode's configuration, including its required properties. Returns Integer <code>nodeCount</code>, <code>relationshipCount</code>, <code>bytesMin</code>, and <code>bytesMax</code>. All families with estimates also return String <code>requiredMemory</code> except Degree, WCC, and PageRank.</td>
+  <td>Estimates managed memory for the specified mode and named graph. Use the mode's configuration, including its required properties. Returns Integer <code>nodeCount</code>, <code>relationshipCount</code>, <code>bytesMin</code>, and <code>bytesMax</code>. All families with estimates also return String <code>requiredMemory</code>.</td>
 </tr>
 </tbody>
 </table>
@@ -803,7 +811,7 @@ IDs, or <code>gds.wcc.write.estimate</code> to estimate the memory needed to sav
 <tr>
   <td><code>gds.betweenness</code></td>
   <td><code>nodeId</code>, Float <code>score</code></td>
-  <td>Exact unweighted betweenness. Optional Integer <code>samplingSize</code> defaults to <code>null</code> and, when supplied, must cover every projected node. Optional Integer <code>samplingSeed</code> defaults to <code>null</code> and has no effect on all-source execution. <code>relationshipWeightProperty</code> must be omitted or null.</td>
+  <td>Unweighted betweenness. Omit <code>samplingSize</code> for exact scores. A positive Integer smaller than the node count samples distinct source nodes with probability weighted by outgoing degree and sums their contributions. Use Integer <code>samplingSeed</code> for repeatable samples. <code>relationshipWeightProperty</code> must be omitted or null.</td>
 </tr>
 <tr>
   <td><code>gds.closeness</code></td>
@@ -1240,13 +1248,14 @@ no nodes leaves the catalog unchanged. The mutate estimate includes storage
 for the full projection's embedding column when the call publishes a property.
 <code>gds.fastRP.write</code> saves embeddings to the database property named by
 <code>writeProperty</code> as <code>VECTOR</code> values with
-<code>FLOAT64</code> coordinates. Writeback supports 1 through 65,535 coordinates per
-vector. Mutate and write return the same columns as stats plus
+<code>FLOAT64</code> coordinates. Use <code>toFloatList(n.storedEmbedding)</code> to read individual
+coordinates or to use the stored vector in a list comprehension or <code>reduce()</code>.
+Writeback supports 1 through 65,535 coordinates per vector. Mutate and write return the same columns as stats plus
 <code>nodePropertiesWritten</code> and <code>mutateMillis</code> or <code>writeMillis</code>, respectively.
 All four <code>gds.fastRP</code> modes have a matching <code>.estimate</code>.</p>
 
-<p><code>gds.knn.stream(graphName, configuration)</code> searches all distinct node pairs
-using catalog properties and returns <code>node1</code>, <code>node2</code>, and Float
+<p><code>gds.knn.stream(graphName, configuration)</code> finds neighbors from catalog
+properties and returns <code>node1</code>, <code>node2</code>, and Float
 <code>similarity</code>. Set <code>nodeProperties</code> to a property name, a nonempty map from names
 to metrics, or a nonempty list combining both forms. Metric names are
 case-insensitive. Each selected node must have a finite
@@ -1276,9 +1285,12 @@ Each property contributes equally to the score.</p>
 
 <p>Positive Integer <code>topK</code> defaults to <code>10</code> and limits matches per source. Finite
 <code>similarityCutoff</code> accepts <code>[0, 1]</code> and defaults to <code>0</code>. Equal scores prefer the
-lower target ID. Use <code>sampleRate: 1.0</code> and <code>deltaThreshold: 0.0</code>, the only
-supported values. Optional Integer <code>randomSeed</code> defaults to <code>null</code> and is
-accepted for compatibility. Use
+lower target ID. The default configuration computes exact neighbors. To use
+sampled neighbor descent, set <code>sampleRate</code> in (0, 1), <code>deltaThreshold</code> in (0, 1],
+or a positive <code>maxIterations</code>. <code>sampleRate</code> controls the fraction of neighbors
+examined per iteration. <code>deltaThreshold</code> stops refinement when replacements
+per neighbor slot fall to the threshold. Sampled execution defaults to at most
+100 iterations. Supply Integer <code>randomSeed</code> for repeatable results. Use
 <code>gds.knn.stream.estimate</code> with the same options to estimate memory.</p>
 
 <p><code>gds.knn.stats(graphName, configuration)</code> takes the same options as stream and
@@ -1313,9 +1325,11 @@ write configuration to estimate memory.</p>
 <p>The stats, mutate, and write summaries include <code>similarityDistribution</code>,
 <code>nodesCompared</code>, timings, and the effective <code>configuration</code>. Mutate and write
 report the created relationship count in <code>relationshipsWritten</code>.
-<code>nodePairsConsidered</code> counts ordered comparisons before cutoff and top-k
-selection. A successful exhaustive search reports <code>ranIterations: 0</code> and
-<code>didConverge: true</code>.</p>
+<code>nodePairsConsidered</code> counts similarity evaluations before cutoff and top-k
+selection. Exact search evaluates ordered pairs and reports <code>ranIterations: 0</code>
+and <code>didConverge: true</code>. Sampled search can use one evaluation for both
+directions. It reports the number of refinement passes and whether their
+update rate reached <code>deltaThreshold</code> by the iteration limit.</p>
 
 <h3 id="compare-fastrp-embeddings">Compare FastRP embeddings</h3>
 
@@ -1431,7 +1445,7 @@ similarity score is the cost of the direct path from Ada to Sam.</p>
 
 <h2 id="pathfinding">Pathfinding</h2>
 
-<p>All calls in this section accept a named graph and a configuration map. <code>sourceNode</code> is required and must be an exact nonnegative Integer node ID in the projection. The same ID rules apply to targets. Dijkstra, Delta-Stepping, A*, and Yen's algorithm use unit edge costs when <code>relationshipWeightProperty</code> is omitted or <code>null</code>. To use finite nonnegative weights, set it to the projected String alias.</p>
+<p>All calls in this section accept a named graph and a configuration map. <code>sourceNode</code> is required. Pass a matched node or its nonnegative Integer ID in the projection. The same forms apply to <code>targetNode</code> and entries in <code>targetNodes</code>. Dijkstra, Delta-Stepping, A*, and Yen's algorithm use unit edge costs when <code>relationshipWeightProperty</code> is omitted or <code>null</code>. To use finite nonnegative weights, set it to the projected String alias.</p>
 
 <table>
 <thead>
