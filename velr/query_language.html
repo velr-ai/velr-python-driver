@@ -32,6 +32,7 @@
   <ul>
     <li><a href="#parameters-and-values">Parameters and values</a></li>
     <li><a href="#clauses-and-expressions">Clauses and expressions</a></li>
+    <li><a href="#constraints">Constraints</a></li>
     <li><a href="#functions">Functions</a></li>
     <li><a href="#fulltext-and-vector-search">Fulltext and vector search</a></li>
     <li><a href="#data-integration-diagnostics-and-maintenance">Data integration, diagnostics, and maintenance</a></li>
@@ -290,6 +291,290 @@ Returning subqueries provide columns to an outer query; include the final outer
 <p>APOC functions are not supplied by Velr.
 Use numeric <code>id(entity)</code> when an entity identifier is needed; <code>elementId()</code> is
 not supported.</p>
+
+<h2 id="constraints">Constraints</h2>
+
+<p>Constraints apply to nodes with a label or relationships of a type. Velr
+supports property constraints across all stored Velr property types, including
+spatial values, binary data, vectors, CAD geometry, and affine placements.
+Graph types can also require node labels and relationship endpoint labels.</p>
+
+<h3 id="create-inspect-and-drop-property-constraints">Create, inspect, and drop property constraints</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Rule</th>
+  <th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>IS NOT NULL</code></td>
+  <td>Requires one property to have a value.</td>
+</tr>
+<tr>
+  <td><code>IS TYPED T</code>, <code>IS :: T</code>, or <code>:: T</code></td>
+  <td>Requires a present property to have type <code>T</code>. An absent property is allowed.</td>
+</tr>
+<tr>
+  <td><code>IS UNIQUE</code></td>
+  <td>Requires a distinct value or property tuple. An entity with any missing key component is excluded from the uniqueness check.</td>
+</tr>
+<tr>
+  <td><code>IS KEY</code></td>
+  <td>Requires every key property to have a value and the complete tuple to be unique.</td>
+</tr>
+</tbody>
+</table>
+
+<p>Use <code>(n:Label)</code> for a node or <code>()-[r:TYPE]-&gt;()</code> for a relationship. Each
+property in <code>REQUIRE</code> uses the variable from <code>FOR</code>. Uniqueness and keys accept
+one property or a parenthesized tuple of distinct properties. The optional
+<code>NODE</code>, <code>RELATIONSHIP</code>, or <code>REL</code> qualifier in <code>IS ... UNIQUE</code> or <code>IS ... KEY</code>
+must agree with the pattern.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="n">CONSTRAINT</span><span class="w"> </span><span class="n">device_serial</span><span class="w"> </span><span class="n">IF</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="n">EXISTS</span>
+<span class="n">FOR</span><span class="w"> </span><span class="p">(</span><span class="n">d</span><span class="p">:</span><span class="n">Device</span><span class="p">)</span><span class="w"> </span><span class="n">REQUIRE</span><span class="w"> </span><span class="n">d</span><span class="p">.</span><span class="n">serial</span><span class="w"> </span><span class="n">IS</span><span class="w"> </span><span class="n">KEY</span><span class="p">;</span>
+
+<span class="k">CREATE</span><span class="w"> </span><span class="n">CONSTRAINT</span><span class="w"> </span><span class="n">device_shape</span>
+<span class="n">FOR</span><span class="w"> </span><span class="p">(</span><span class="n">d</span><span class="p">:</span><span class="n">Device</span><span class="p">)</span><span class="w"> </span><span class="n">REQUIRE</span><span class="w"> </span><span class="n">d</span><span class="p">.</span><span class="n">shape</span><span class="w"> </span><span class="n">IS</span><span class="w"> </span><span class="p">::</span><span class="w"> </span><span class="n">CAD_GEOMETRY</span><span class="p">;</span>
+
+<span class="k">CREATE</span><span class="w"> </span><span class="n">CONSTRAINT</span><span class="w"> </span><span class="n">reading_source</span>
+<span class="n">FOR</span><span class="w"> </span><span class="p">()</span><span class="o">-[</span><span class="n">r</span><span class="p">:</span><span class="n">READING</span><span class="o">]-&gt;</span><span class="p">()</span><span class="w"> </span><span class="n">REQUIRE</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">source</span><span class="w"> </span><span class="n">IS</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">;</span>
+
+<span class="k">CREATE</span><span class="w"> </span><span class="n">CONSTRAINT</span><span class="w"> </span><span class="n">reading_position</span>
+<span class="n">FOR</span><span class="w"> </span><span class="p">()</span><span class="o">-[</span><span class="n">r</span><span class="p">:</span><span class="n">READING</span><span class="o">]-&gt;</span><span class="p">()</span><span class="w"> </span><span class="n">REQUIRE</span><span class="w"> </span><span class="p">(</span><span class="n">r</span><span class="p">.</span><span class="n">source</span><span class="p">,</span><span class="w"> </span><span class="n">r</span><span class="p">.</span><span class="n">sequence</span><span class="p">)</span><span class="w"> </span><span class="n">IS</span><span class="w"> </span><span class="n">RELATIONSHIP</span><span class="w"> </span><span class="n">UNIQUE</span><span class="p">;</span>
+
+<span class="k">MERGE</span><span class="w"> </span><span class="p">(</span><span class="n">d</span><span class="p">:</span><span class="n">Device</span><span class="w"> </span><span class="p">{</span><span class="n">serial</span><span class="p">:</span><span class="w"> </span><span class="s">'D-001'</span><span class="p">})</span><span class="w"> </span><span class="k">RETURN</span><span class="w"> </span><span class="n">d</span><span class="p">.</span><span class="n">serial</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">serial</span><span class="p">;</span>
+</code></pre>
+</div>
+
+<p>For an explicit <code>REQUIRE d.property IS TYPED ...</code> declaration, use a separate
+existence constraint to require the property. The short form `REQUIRE
+property :: TYPE NOT NULL` combines the type and existence rules for one
+property. For example, `CREATE CONSTRAINT device_name FOR (d:Device) REQUIRE
+name :: STRING NOT NULL` requires a string name.</p>
+
+<p>Give a constraint a stable name to manage it later. Velr generates a name when
+you omit it. You can bind the name as a string parameter in <code>CREATE CONSTRAINT</code>
+and <code>DROP CONSTRAINT</code>. <code>IF NOT EXISTS</code> skips an existing name or an equivalent
+rule. An incompatible rule with a new name on the same property schema still
+raises an error. For example, choose either <code>UNIQUE</code> or <code>KEY</code> for a given
+property tuple. Omit <code>OPTIONS</code> or supply <code>{}</code>. <code>UNIQUE</code> and <code>KEY</code> also accept
+<code>OPTIONS {indexConfig: {}}</code>. An <code>OPTIONS</code> parameter follows the same rules.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="n">SHOW</span><span class="w"> </span><span class="n">CONSTRAINTS</span><span class="w"> </span><span class="k">YIELD</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">type</span><span class="p">,</span><span class="w"> </span><span class="n">labelsOrTypes</span><span class="p">,</span><span class="w"> </span><span class="n">properties</span><span class="p">,</span><span class="w"> </span><span class="n">ownedIndex</span>
+<span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">name</span><span class="p">;</span>
+
+<span class="n">SHOW</span><span class="w"> </span><span class="n">RELATIONSHIP</span><span class="w"> </span><span class="n">PROPERTY</span><span class="w"> </span><span class="n">EXISTENCE</span><span class="w"> </span><span class="n">CONSTRAINTS</span><span class="w"> </span><span class="k">YIELD</span><span class="w"> </span><span class="n">name</span><span class="p">,</span><span class="w"> </span><span class="n">properties</span><span class="p">;</span>
+</code></pre>
+</div>
+
+<p><code>SHOW CONSTRAINTS</code> lists rule names, types, target labels or relationship
+types, properties, enforced labels, owned index names, and value types. Use
+<code>YIELD *</code> for all columns, including <code>classification</code>, <code>options</code>, and
+<code>createStatement</code>. <code>createStatement</code> is populated for independently creatable
+property rules. To narrow the list, use <code>UNIQUE</code>, <code>KEY</code>, <code>EXISTENCE</code>, or
+<code>PROPERTY TYPE</code> before <code>CONSTRAINTS</code>, optionally qualified by <code>NODE</code> or
+<code>RELATIONSHIP</code>. <code>PROPERTY EXISTENCE</code> selects property rules. <code>EXISTENCE</code>
+without <code>PROPERTY</code> includes graph-type label rules. <code>YIELD</code> supports
+column selection and aliases, <code>ORDER BY</code>, <code>SKIP</code>, <code>LIMIT</code>, and a following
+<code>WHERE</code> or <code>RETURN</code>.</p>
+
+<p>Use <code>DROP CONSTRAINT device_shape IF EXISTS</code> to remove a standalone rule by
+name. <code>UNIQUE</code> and <code>KEY</code> own an index that appears in <code>SHOW INDEXES</code>. Dropping
+the constraint removes that index. Choose a constraint name distinct from
+existing index names. An existing range index on the same label or relationship
+type and property list conflicts with a new uniqueness or key constraint.
+Remove graph element rules with graph-type commands. Existing graph data
+remains in place when you drop a rule.</p>
+
+<h3 id="supported-property-types">Supported property types</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Family</th>
+  <th>Constraint types</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Scalars</td>
+  <td><code>BOOLEAN</code>, <code>INTEGER</code>, <code>FLOAT</code>, <code>STRING</code>, <code>BYTES</code></td>
+</tr>
+<tr>
+  <td>Temporal</td>
+  <td><code>DATE</code>, <code>LOCAL TIME</code>, <code>ZONED TIME</code>, <code>LOCAL DATETIME</code>, <code>ZONED DATETIME</code>, <code>DURATION</code></td>
+</tr>
+<tr>
+  <td>Spatial</td>
+  <td><code>POINT</code>, <code>GEOMETRY</code>, <code>GEOGRAPHY</code></td>
+</tr>
+<tr>
+  <td>CAD</td>
+  <td><code>CAD_GEOMETRY</code>, <code>AFFINE_TRANSFORM3</code></td>
+</tr>
+<tr>
+  <td>Lists</td>
+  <td><code>LIST</code>, plus <code>LIST&lt;T NOT NULL&gt;</code> for <code>BOOLEAN</code>, <code>INTEGER</code>, <code>FLOAT</code>, or <code>STRING</code> elements</td>
+</tr>
+<tr>
+  <td>Vectors</td>
+  <td><code>VECTOR</code>, plus <code>VECTOR&lt;COORDINATE_TYPE&gt;(dimension)</code></td>
+</tr>
+</tbody>
+</table>
+
+<p><code>INTEGER</code> and <code>FLOAT</code> are separate stored types. <code>BYTES</code> checks stored binary
+data. <code>POINT</code>, <code>GEOMETRY</code>, and <code>GEOGRAPHY</code> each check their own spatial type.
+<code>CAD_GEOMETRY</code> covers meshes, boundary representations, extrusions, curves,
+surfaces, and sectioned sweeps. Use <code>AFFINE_TRANSFORM3</code> for placements. See
+<a href="#cad-geometry-and-placement">CAD geometry and placement</a> for constructors.
+Use <code>STRING</code> to constrain UUID text. Maps, graph entities, and paths are query
+values.</p>
+
+<p>Bare <code>LIST</code> accepts any list the property codec can store, including native
+lists with mixed, nested, or nullable members. A typed list such as
+<code>LIST&lt;INTEGER NOT NULL&gt;</code> requires every member to be a non-null integer. An
+empty list satisfies a typed-list rule. <code>ARRAY&lt;INTEGER NOT NULL&gt;</code> is an alias.
+Cypher list writes have their own
+<a href="#lists-maps-and-subqueries">element rules</a>. Store temporal, spatial, CAD,
+vector, and byte values in separate properties to preserve their native types.</p>
+
+<p>Bare <code>VECTOR</code> accepts every stored coordinate type and length. A qualified rule
+such as <code>VECTOR&lt;FLOAT32&gt;(3)</code> checks both the coordinate type and dimension.
+Coordinate types are <code>INTEGER8</code>, <code>INTEGER16</code>, <code>INTEGER32</code>, <code>INTEGER64</code>,
+<code>FLOAT32</code>, and <code>FLOAT64</code>. Qualified constraints accept dimensions from 1 to</p>
+
+<ol start="4096">
+<li>Use bare <code>VECTOR</code> for a native vector outside that range.</li>
+</ol>
+
+<p>Use <code>INTEGER | STRING</code> or <code>ANY&lt;INTEGER | STRING&gt;</code> for a union. Each present
+value must satisfy at least one member. Union members must agree on
+nullability. The type rule checks the stored value without converting it.</p>
+
+<h3 id="graph-types">Graph types</h3>
+
+<p>Use graph types to declare node and relationship rules together. The
+identifying node label or relationship type appears before <code>=&gt;</code>. Labels after
+the node arrow are required whenever the identifying label is present. A
+labeled relationship endpoint requires that label on that end. Use <code>()</code> for
+an unrestricted endpoint or <code>(:Label =&gt;)</code> to reference a declared node type.</p>
+
+<p>Run this example on a fresh database. The <code>SET</code> command replaces the current
+graph type and its standalone constraints.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="n">ALTER</span><span class="w"> </span><span class="n">CURRENT</span><span class="w"> </span><span class="n">GRAPH</span><span class="w"> </span><span class="n">TYPE</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="p">(:</span><span class="n">Component</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">:</span><span class="n">Asset</span><span class="w"> </span><span class="p">{</span><span class="n">code</span><span class="w"> </span><span class="p">::</span><span class="w"> </span><span class="n">STRING</span><span class="w"> </span><span class="n">IS</span><span class="w"> </span><span class="n">KEY</span><span class="p">,</span><span class="w"> </span><span class="n">geometry</span><span class="w"> </span><span class="p">::</span><span class="w"> </span><span class="n">CAD_GEOMETRY</span><span class="p">}),</span>
+<span class="w">  </span><span class="p">(:</span><span class="n">Component</span><span class="w"> </span><span class="p">=&gt;)</span><span class="o">-[</span><span class="p">:</span><span class="n">PLACED_AT</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="n">placement</span><span class="w"> </span><span class="p">::</span><span class="w"> </span><span class="n">AFFINE_TRANSFORM3</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">}</span><span class="o">]-&gt;</span><span class="p">(:</span><span class="n">Site</span><span class="p">)</span>
+<span class="p">};</span>
+
+<span class="n">SHOW</span><span class="w"> </span><span class="n">CURRENT</span><span class="w"> </span><span class="n">GRAPH</span><span class="w"> </span><span class="n">TYPE</span><span class="w"> </span><span class="k">YIELD</span><span class="w"> </span><span class="n">specification</span><span class="p">;</span>
+</code></pre>
+</div>
+
+<p>Declare an inline property with <code>property :: TYPE</code> or <code>property TYPED TYPE</code>.
+Add <code>NOT NULL</code> to require it. Use <code>property :: ANY NOT NULL</code> to require a value
+of any stored property type. Add <code>IS UNIQUE</code> or <code>IS KEY</code> to an inline field for
+a single-property rule. A <code>REQUIRE</code> clause after a declared element can define
+single-property or composite uniqueness and keys, using its pattern variable.
+For example, <code>(c:Component =&gt; {code :: STRING}) REQUIRE (c.site, c.code) IS KEY</code>
+defines a composite key. You can include explicitly named `CONSTRAINT ... FOR
+... REQUIRE ...<code>declarations in</code>SET<code>and</code>ADD` blocks. Declare existence and
+type rules for identifying elements inline. Named <code>UNIQUE</code> and <code>KEY</code> rules can
+refer to declared elements and retain their own names.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Command</th>
+  <th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>ALTER CURRENT GRAPH TYPE SET { ... }</code></td>
+  <td>Replaces the full set of rules, including standalone constraints. <code>SET {}</code> clears the set.</td>
+</tr>
+<tr>
+  <td><code>ALTER CURRENT GRAPH TYPE ADD { ... }</code></td>
+  <td>Adds new element declarations or named constraints and preserves existing rules. Use <code>ALTER</code> to change an existing element declaration.</td>
+</tr>
+<tr>
+  <td><code>ALTER CURRENT GRAPH TYPE ALTER { ... }</code></td>
+  <td>Replaces the property and label rules attached to each listed element. Include every attached rule you want to keep on that element. Use <code>ADD</code> or <code>CREATE CONSTRAINT</code> to add new keys or uniqueness rules.</td>
+</tr>
+<tr>
+  <td><code>ALTER CURRENT GRAPH TYPE DROP { ... }</code></td>
+  <td>Removes the dependent rules of selected elements, or named independent constraints listed as <code>CONSTRAINT name</code>. Full element definitions in a <code>DROP</code> block must match their current rules. Independently named keys and uniqueness rules stay in force when you drop just the element.</td>
+</tr>
+<tr>
+  <td><code>SHOW CURRENT GRAPH TYPE</code></td>
+  <td>Returns the current <code>specification</code>, including standalone constraints. Use it as the body of a later <code>SET</code> command.</td>
+</tr>
+</tbody>
+</table>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="n">ALTER</span><span class="w"> </span><span class="n">CURRENT</span><span class="w"> </span><span class="n">GRAPH</span><span class="w"> </span><span class="n">TYPE</span><span class="w"> </span><span class="n">ADD</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="p">(:</span><span class="n">Zone</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="n">code</span><span class="w"> </span><span class="p">::</span><span class="w"> </span><span class="n">STRING</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">})</span><span class="w"> </span><span class="p">};</span>
+<span class="n">ALTER</span><span class="w"> </span><span class="n">CURRENT</span><span class="w"> </span><span class="n">GRAPH</span><span class="w"> </span><span class="n">TYPE</span><span class="w"> </span><span class="n">ALTER</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="p">(:</span><span class="n">Zone</span><span class="w"> </span><span class="p">=&gt;</span><span class="w"> </span><span class="p">{</span><span class="n">code</span><span class="w"> </span><span class="p">::</span><span class="w"> </span><span class="n">STRING</span><span class="w"> </span><span class="k">NOT</span><span class="w"> </span><span class="k">NULL</span><span class="p">,</span><span class="w"> </span><span class="n">active</span><span class="w"> </span><span class="p">::</span><span class="w"> </span><span class="n">BOOLEAN</span><span class="p">})</span><span class="w"> </span><span class="p">};</span>
+<span class="n">ALTER</span><span class="w"> </span><span class="n">CURRENT</span><span class="w"> </span><span class="n">GRAPH</span><span class="w"> </span><span class="n">TYPE</span><span class="w"> </span><span class="n">DROP</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="p">(:</span><span class="n">Zone</span><span class="w"> </span><span class="p">=&gt;)</span><span class="w"> </span><span class="p">};</span>
+</code></pre>
+</div>
+
+<p>A graph type can coexist with other labels and relationship types in the data.
+Keep identifying labels separate from implied labels. <code>IMPLIES</code> is an alias
+for <code>=&gt;</code>. When using a reference such as <code>(:Component =&gt;)</code>, the graph type
+must declare the element being referenced.</p>
+
+<h3 id="validation-and-transactions">Validation and transactions</h3>
+
+<p>Creating or changing a rule validates existing data. The schema operation
+commits only if all affected data satisfies the new rules. Once installed,
+constraints apply to query writes, including <code>CREATE</code>, <code>MERGE</code>, <code>SET</code>, and
+writes from <code>UNWIND</code> or a named binding. They also apply to native graph writes.
+After an offline import, create the constraints to validate the imported rows.</p>
+
+<p>Uniqueness checks run during writes. A later write in the same transaction can
+see a key claimed earlier in that transaction. Required properties, property
+types, and graph-type labels are checked by commit. For an autocommit write,
+this boundary is the end of the statement. A failed autocommit statement rolls
+back its writes, including earlier rows of the batch. A uniqueness failure in
+an explicit Cypher transaction rolls back that transaction. Repair pending
+existence, type, or label violations before committing. A commit with a
+remaining violation fails.</p>
+
+<p>Run schema changes and graph writes in separate transactions. Attempting to
+mix them in one explicit transaction rolls the transaction back. Constraint
+rules and their owned indexes survive closing and reopening the database.</p>
+
+<p>Index keys use the stored value and type. Numeric keys can identify the same
+value across integer and float representations. Committed <code>-0.0</code> and <code>+0.0</code>
+have separate scalar keys, and integer <code>0</code> shares the positive key. Opposite
+scalar zeros conflict when both claims are pending in the same transaction.
+Pending floating-point lists retain zero signs, so <code>[-0.0]</code> and <code>[0.0]</code> can
+claim separate keys. A pending integer list <code>[0]</code> and floating-point list
+<code>[-0.0]</code> collide in the same transaction. An index-backed <code>MERGE</code> prefers a
+compatible pending owner and uses the first assignment if several pending
+owners match. Uniqueness checks skip scalar <code>NaN</code>. Lists containing <code>NaN</code>
+can still claim a key. Spatial keys include the coordinate reference
+identifier, and vector keys retain the coordinate type.</p>
+
+<p>Recreate spatial <code>UNIQUE</code> and <code>KEY</code> constraints from earlier prerelease builds
+to include the coordinate reference identifier in their keys.</p>
+
+<p>For replicated databases, submit constraint schema changes as schema-only
+requests to the leader. Constraint replay requires compact schema version 12
+and compatible replicas. Every replica must support constraint schema changes
+before the leader can propose them. Graph-type <code>ALTER</code> and <code>DROP</code> require V2
+constraint replay support throughout the group. Replicas commit the constraint
+catalog and owned indexes together and maintain them as writes apply.</p>
 
 <h2 id="functions">Functions</h2>
 
@@ -579,6 +864,47 @@ available as query expressions and results.</p>
 <div class="pdoc-code codehilite">
 <pre><span></span><code><span class="k">WITH</span><span class="w"> </span><span class="n">point</span><span class="p">({</span><span class="n">x</span><span class="p">:</span><span class="w"> </span><span class="m">0</span><span class="p">,</span><span class="w"> </span><span class="n">y</span><span class="p">:</span><span class="w"> </span><span class="m">0</span><span class="p">})</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">origin</span><span class="p">,</span><span class="w"> </span><span class="n">point</span><span class="p">({</span><span class="n">x</span><span class="p">:</span><span class="w"> </span><span class="m">3</span><span class="p">,</span><span class="w"> </span><span class="n">y</span><span class="p">:</span><span class="w"> </span><span class="m">4</span><span class="p">})</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">endPoint</span>
 <span class="k">RETURN</span><span class="w"> </span><span class="n">point</span><span class="p">.</span><span class="n">distance</span><span class="p">(</span><span class="n">origin</span><span class="p">,</span><span class="w"> </span><span class="n">endPoint</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">distance</span>
+</code></pre>
+</div>
+
+<h3 id="cad-geometry-and-placement">CAD geometry and placement</h3>
+
+<table>
+<thead>
+<tr>
+  <th>Function</th>
+  <th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>cadGeometry(json)</code></td>
+  <td>Native model-space CAD geometry from a version 1 JSON string.</td>
+</tr>
+<tr>
+  <td><code>affineTransform3(json)</code></td>
+  <td>Native affine placement from a version 1 JSON string.</td>
+</tr>
+<tr>
+  <td><code>cadToJson(value)</code></td>
+  <td>Version 1 JSON text from a native CAD geometry or placement.</td>
+</tr>
+</tbody>
+</table>
+
+<p>Bind JSON strings as ordinary driver parameters. The constructors validate
+the envelope and its contents. All three functions propagate null.
+Returning a property through <code>cadToJson</code> gives the same text representation
+across drivers. For the required runtime and complete driver examples, see
+the <code>velr-types</code> driver guide.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="k">CREATE</span><span class="w"> </span><span class="p">(:</span><span class="n">Part</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="n">geometry</span><span class="p">:</span><span class="w"> </span><span class="n">cadGeometry</span><span class="p">(</span><span class="s">'{"version":1,"kind":"bounded_curve","value":{"kind":"polycurve","segments":[{"kind":"line","start":[0,0,0],"end":[2,0,0]}]}}'</span><span class="p">),</span>
+<span class="w">  </span><span class="n">placement</span><span class="p">:</span><span class="w"> </span><span class="n">affineTransform3</span><span class="p">(</span><span class="s">'{"version":1,"kind":"affine_transform3","value":{"matrix":[[1,0,0,10],[0,1,0,0],[0,0,1,0]]}}'</span><span class="p">)</span>
+<span class="p">});</span>
+<span class="k">MATCH</span><span class="w"> </span><span class="p">(</span><span class="n">p</span><span class="p">:</span><span class="n">Part</span><span class="p">)</span>
+<span class="k">RETURN</span><span class="w"> </span><span class="n">cadToJson</span><span class="p">(</span><span class="n">p</span><span class="p">.</span><span class="n">geometry</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">geometry</span><span class="p">,</span><span class="w"> </span><span class="n">cadToJson</span><span class="p">(</span><span class="n">p</span><span class="p">.</span><span class="n">placement</span><span class="p">)</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">placement</span>
 </code></pre>
 </div>
 

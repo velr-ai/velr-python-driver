@@ -38,6 +38,7 @@
     <li><a href="#query-cancellation-and-timeouts">Query cancellation and timeouts</a></li>
     <li><a href="#results-lifetimes-and-threads">Results, lifetimes, and threads</a></li>
     <li><a href="#transactions-and-savepoints">Transactions and savepoints</a></li>
+    <li><a href="#constraints">Constraints</a></li>
     <li><a href="#quantified-path-patterns">Quantified path patterns</a></li>
     <li><a href="#search-clause">SEARCH clause</a></li>
     <li><a href="#fulltext-search">Fulltext search</a></li>
@@ -562,6 +563,118 @@ named savepoints and retains their surviving changes.</p>
 <span class="nb">print</span><span class="p">(</span><span class="n">records</span><span class="p">)</span>
 </code></pre>
 </div>
+
+<h2 id="constraints">Constraints</h2>
+
+<p>Run constraint commands with <code>Velr.run()</code> on a writable database. A property
+constraint applies to every node with the specified label or every relationship
+with the specified type. Creation validates existing data before installing a
+rule. <code>CREATE CONSTRAINT ... IF NOT EXISTS</code> supports repeatable schema setup.
+Inspect the rules with <code>SHOW CONSTRAINTS</code> and remove them by name with
+<code>DROP CONSTRAINT name IF EXISTS</code>. Uniqueness and key constraints own the indexes
+that enforce them. Drop the constraint when you want to remove its owned index.</p>
+
+<table>
+<thead>
+<tr>
+  <th>Rule</th>
+  <th>What it requires</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td><code>IS NOT NULL</code></td>
+  <td>The property must be present.</td>
+</tr>
+<tr>
+  <td><code>IS TYPED type</code> or <code>IS :: type</code></td>
+  <td>If present, the property must have a matching stored type.</td>
+</tr>
+<tr>
+  <td><code>IS UNIQUE</code></td>
+  <td>Complete property values or tuples must be unique within the scope. Entities missing any part of the tuple are excluded from the uniqueness check.</td>
+</tr>
+<tr>
+  <td><code>IS KEY</code></td>
+  <td>Every listed property must be present, and the complete value or tuple must be unique.</td>
+</tr>
+</tbody>
+</table>
+
+<p>For <code>REQUIRE a.property IS TYPED ...</code>, add a separate existence rule to require
+the property. The compact form <code>REQUIRE property :: TYPE NOT NULL</code> combines
+both requirements.</p>
+
+<p>Type constraints cover the full range of stored Velr property types.</p>
+
+<ul>
+<li><code>BOOLEAN</code>, <code>STRING</code>, <code>INTEGER</code>, and <code>FLOAT</code></li>
+<li><code>DATE</code>, <code>LOCAL TIME</code>, <code>ZONED TIME</code>, <code>LOCAL DATETIME</code>, <code>ZONED DATETIME</code>, and <code>DURATION</code></li>
+<li><code>POINT</code>, <code>GEOMETRY</code>, <code>GEOGRAPHY</code>, <code>CAD_GEOMETRY</code>, <code>AFFINE_TRANSFORM3</code>, and <code>BYTES</code></li>
+<li>Bare <code>LIST</code> for the stored list family and forms such as <code>LIST&lt;INTEGER NOT NULL&gt;</code> for lists of non-null elements of a supported scalar type</li>
+<li>Bare <code>VECTOR</code> for the stored vector family and forms such as <code>VECTOR&lt;FLOAT32&gt;(3)</code> to require a coordinate type and dimension</li>
+</ul>
+
+<p>Bare <code>LIST</code> also accepts mixed, nested, and nullable lists supplied by native
+writes. Cypher list writes follow the usual property element rules. Qualified
+vectors accept <code>INTEGER8</code>, <code>INTEGER16</code>, <code>INTEGER32</code>, <code>INTEGER64</code>, <code>FLOAT32</code>,
+and <code>FLOAT64</code>, with dimensions from 1 to 4096. Use a union such as
+<code>INTEGER | STRING</code> to accept either stored type. Construct native properties
+before writing them. For example, <code>cadGeometry()</code> converts versioned CAD JSON
+text to a <code>CAD_GEOMETRY</code> value.</p>
+
+<p>Run schema changes and graph writes in separate transactions. Uniqueness is
+checked as writes execute. Existence, type, and graph-label rules are checked
+when a transaction commits, or when an autocommit write finishes. A failed
+check rolls back the uncommitted changes. Catch <code>ConstraintError</code> around both
+query execution and <code>commit()</code>. The checks apply to batches from <code>UNWIND</code> and
+<code>UNWIND BIND(...)</code> as well. After an offline import, create the constraints to
+validate the imported rows.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+
+<span class="kn">from</span><span class="w"> </span><span class="nn">velr</span><span class="w"> </span><span class="kn">import</span> <span class="n">ConstraintError</span><span class="p">,</span> <span class="n">Velr</span>
+
+<span class="n">geometry</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">({</span>
+    <span class="s2">"version"</span><span class="p">:</span> <span class="mi">1</span><span class="p">,</span>
+    <span class="s2">"kind"</span><span class="p">:</span> <span class="s2">"bounded_curve"</span><span class="p">,</span>
+    <span class="s2">"value"</span><span class="p">:</span> <span class="p">{</span><span class="s2">"kind"</span><span class="p">:</span> <span class="s2">"polycurve"</span><span class="p">,</span> <span class="s2">"segments"</span><span class="p">:</span> <span class="p">[</span>
+        <span class="p">{</span><span class="s2">"kind"</span><span class="p">:</span> <span class="s2">"line"</span><span class="p">,</span> <span class="s2">"start"</span><span class="p">:</span> <span class="p">[</span><span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">],</span> <span class="s2">"end"</span><span class="p">:</span> <span class="p">[</span><span class="mi">2</span><span class="p">,</span> <span class="mi">0</span><span class="p">,</span> <span class="mi">0</span><span class="p">]},</span>
+    <span class="p">]},</span>
+<span class="p">})</span>
+
+<span class="k">with</span> <span class="n">Velr</span><span class="o">.</span><span class="n">open</span><span class="p">()</span> <span class="k">as</span> <span class="n">db</span><span class="p">:</span>
+    <span class="n">db</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="s2">"CREATE CONSTRAINT asset_key FOR (a:Asset) REQUIRE (a.site, a.serial) IS KEY"</span><span class="p">)</span>
+    <span class="n">db</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="s2">"CREATE CONSTRAINT asset_geometry FOR (a:Asset) REQUIRE a.geometry IS TYPED CAD_GEOMETRY"</span><span class="p">)</span>
+    <span class="n">db</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="s2">"CREATE CONSTRAINT asset_geometry_present FOR (a:Asset) REQUIRE a.geometry IS NOT NULL"</span><span class="p">)</span>
+
+    <span class="c1"># Supply the required geometry in a second statement before commit.</span>
+    <span class="k">with</span> <span class="n">db</span><span class="o">.</span><span class="n">begin_tx</span><span class="p">()</span> <span class="k">as</span> <span class="n">tx</span><span class="p">:</span>
+        <span class="n">tx</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="s2">"CREATE (:Asset {site: $site, serial: $serial})"</span><span class="p">,</span> <span class="n">params</span><span class="o">=</span><span class="p">{</span><span class="s2">"site"</span><span class="p">:</span> <span class="s2">"west"</span><span class="p">,</span> <span class="s2">"serial"</span><span class="p">:</span> <span class="s2">"A-1"</span><span class="p">})</span>
+        <span class="n">tx</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="s2">"MATCH (a:Asset {site: 'west', serial: 'A-1'}) SET a.geometry = cadGeometry($geometry)"</span><span class="p">,</span>
+               <span class="n">params</span><span class="o">=</span><span class="p">{</span><span class="s2">"geometry"</span><span class="p">:</span> <span class="n">geometry</span><span class="p">})</span>
+        <span class="n">tx</span><span class="o">.</span><span class="n">commit</span><span class="p">()</span>
+
+    <span class="k">try</span><span class="p">:</span>
+        <span class="n">db</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="s2">"MATCH (a:Asset) SET a.geometry = 'raw text'"</span><span class="p">)</span>
+    <span class="k">except</span> <span class="n">ConstraintError</span> <span class="k">as</span> <span class="n">error</span><span class="p">:</span>
+        <span class="k">assert</span> <span class="n">error</span><span class="o">.</span><span class="n">detail</span> <span class="o">==</span> <span class="s2">"PropertyTypeViolation"</span>
+    <span class="k">else</span><span class="p">:</span>
+        <span class="k">raise</span> <span class="ne">AssertionError</span><span class="p">(</span><span class="s2">"Expected the CAD property type rule to reject text"</span><span class="p">)</span>
+
+    <span class="k">assert</span> <span class="n">db</span><span class="o">.</span><span class="n">to_records</span><span class="p">(</span><span class="s2">"MATCH (a:Asset) RETURN a.serial AS serial"</span><span class="p">)</span> <span class="o">==</span> <span class="p">[{</span><span class="s2">"serial"</span><span class="p">:</span> <span class="s2">"A-1"</span><span class="p">}]</span>
+</code></pre>
+</div>
+
+<p>Graph types group property rules with label implications and relationship source
+and target labels. For inline property declarations, append <code>NOT NULL</code> to the
+type to require the property. Inspect the active declaration with
+<code>SHOW CURRENT GRAPH TYPE</code>. Use <code>ALTER CURRENT GRAPH TYPE SET</code>, <code>ADD</code>, <code>ALTER</code>,
+or <code>DROP</code> to replace, extend, revise, or remove rules. <code>SET</code> replaces the full
+rule set, including standalone constraints. See the
+<a href="../velr/query_language.html#constraints">Cypher constraint reference</a> for complete syntax,
+type forms, and graph-type examples.</p>
 
 <h2 id="quantified-path-patterns">Quantified path patterns</h2>
 
@@ -1292,10 +1405,10 @@ In application maintenance code, open the existing path and inspect
 
 <span class="k">with</span> <span class="n">TemporaryDirectory</span><span class="p">(</span><span class="n">prefix</span><span class="o">=</span><span class="s2">"velr-migrate-"</span><span class="p">)</span> <span class="k">as</span> <span class="n">directory</span><span class="p">:</span>
     <span class="k">with</span> <span class="n">Velr</span><span class="o">.</span><span class="n">open</span><span class="p">(</span><span class="nb">str</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="n">directory</span><span class="p">)</span> <span class="o">/</span> <span class="s2">"graph.db"</span><span class="p">))</span> <span class="k">as</span> <span class="n">db</span><span class="p">:</span>
-        <span class="k">assert</span> <span class="n">db</span><span class="o">.</span><span class="n">schema_version</span><span class="p">()</span> <span class="o">==</span> <span class="n">db</span><span class="o">.</span><span class="n">current_schema_version</span><span class="p">()</span> <span class="o">==</span> <span class="mi">11</span>
+        <span class="k">assert</span> <span class="n">db</span><span class="o">.</span><span class="n">schema_version</span><span class="p">()</span> <span class="o">==</span> <span class="n">db</span><span class="o">.</span><span class="n">current_schema_version</span><span class="p">()</span> <span class="o">==</span> <span class="mi">12</span>
         <span class="k">assert</span> <span class="n">db</span><span class="o">.</span><span class="n">needs_migration</span><span class="p">()</span> <span class="ow">is</span> <span class="kc">False</span>
         <span class="n">report</span> <span class="o">=</span> <span class="n">db</span><span class="o">.</span><span class="n">migrate</span><span class="p">()</span>
-        <span class="k">assert</span> <span class="n">report</span><span class="o">.</span><span class="n">status</span> <span class="o">==</span> <span class="s2">"already_current"</span> <span class="ow">and</span> <span class="n">report</span><span class="o">.</span><span class="n">from_version</span> <span class="o">==</span> <span class="n">report</span><span class="o">.</span><span class="n">to_version</span> <span class="o">==</span> <span class="mi">11</span>
+        <span class="k">assert</span> <span class="n">report</span><span class="o">.</span><span class="n">status</span> <span class="o">==</span> <span class="s2">"already_current"</span> <span class="ow">and</span> <span class="n">report</span><span class="o">.</span><span class="n">from_version</span> <span class="o">==</span> <span class="n">report</span><span class="o">.</span><span class="n">to_version</span> <span class="o">==</span> <span class="mi">12</span>
         <span class="k">with</span> <span class="n">db</span><span class="o">.</span><span class="n">exec_one</span><span class="p">(</span><span class="s2">"MIGRATE DATABASE"</span><span class="p">)</span> <span class="k">as</span> <span class="n">table</span><span class="p">:</span>
             <span class="n">command_report</span> <span class="o">=</span> <span class="n">table</span><span class="o">.</span><span class="n">to_records</span><span class="p">()</span>
         <span class="k">assert</span> <span class="n">command_report</span><span class="p">[</span><span class="mi">0</span><span class="p">][</span><span class="s2">"status"</span><span class="p">]</span> <span class="o">==</span> <span class="s2">"already_current"</span>

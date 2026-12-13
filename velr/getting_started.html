@@ -439,6 +439,31 @@ covers retained values and moving an idle connection.</p>
 
 <h2 id="features-and-integrations">Features and integrations</h2>
 
+<h3 id="constraints">Constraints</h3>
+
+<p>Use keys, uniqueness, existence, and type constraints on node properties and
+relationship properties. Constraints cover the full range of stored Velr types,
+including temporal, spatial, CAD, byte, list, and vector values.</p>
+
+<div class="pdoc-code codehilite">
+<pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">velr</span><span class="w"> </span><span class="kn">import</span> <span class="n">Velr</span>
+
+<span class="k">with</span> <span class="n">Velr</span><span class="o">.</span><span class="n">open</span><span class="p">()</span> <span class="k">as</span> <span class="n">db</span><span class="p">:</span>
+    <span class="n">db</span><span class="o">.</span><span class="n">run</span><span class="p">(</span>
+        <span class="s2">"CREATE CONSTRAINT device_serial IF NOT EXISTS "</span>
+        <span class="s2">"FOR (d:Device) REQUIRE d.serial IS KEY"</span>
+    <span class="p">)</span>
+    <span class="n">db</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="s2">"MERGE (:Device {serial: $serial})"</span><span class="p">,</span> <span class="n">params</span><span class="o">=</span><span class="p">{</span><span class="s2">"serial"</span><span class="p">:</span> <span class="s2">"D-001"</span><span class="p">})</span>
+    <span class="k">assert</span> <span class="n">db</span><span class="o">.</span><span class="n">to_records</span><span class="p">(</span><span class="s2">"MATCH (d:Device) RETURN d.serial AS serial"</span><span class="p">)</span> <span class="o">==</span> <span class="p">[</span>
+        <span class="p">{</span><span class="s2">"serial"</span><span class="p">:</span> <span class="s2">"D-001"</span><span class="p">}</span>
+    <span class="p">]</span>
+</code></pre>
+</div>
+
+<p>A key requires the property and keeps its value unique within the label. See
+the <a href="../velr/guide.html#constraints">constraint guide</a> and
+<a href="../velr/query_language.html#constraints">Cypher syntax reference</a>.</p>
+
 <h3 id="quantified-path-patterns">Quantified path patterns</h3>
 
 <p>Use <code>{2}</code> to match two repetitions of a path segment. The node variables
@@ -732,10 +757,10 @@ names. Each supports <code>YIELD</code> and subsequent query clauses.</p>
 <p><code>open_readonly(path)</code> requires an existing supported database and never creates,
 initializes, migrates, or repairs it. Use <code>schema_version()</code>,
 <code>current_schema_version()</code>, and <code>needs_migration()</code> to inspect compatibility.
-New databases use schema version 11. Supported older databases at versions
-3 through 9 require explicit migration before graph queries and writes. Run <code>migrate()</code> or <code>MIGRATE DATABASE</code> on a
-writable connection, then reopen any read-only connections. Opening a database
-never migrates it.
+New databases use schema version 12. Databases at versions 3 through 9 or
+version 11 require explicit migration before graph queries and writes. Run
+<code>migrate()</code> or <code>MIGRATE DATABASE</code> on a writable connection, then reopen any
+read-only connections. Opening a database never migrates it.
 Databases created before Velr 0.2.14 must be recreated by re-importing source
 data. Use the migration check below before querying an older database.</p>
 
