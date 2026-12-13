@@ -127,6 +127,11 @@
       "kind": "run",
       "inline_assertions": true
     },
+    "README.md#constraints:1": {
+      "language": "python",
+      "kind": "run",
+      "inline_assertions": true
+    },
     "README.md#quantified-path-patterns:1": {
       "language": "python",
       "kind": "run",
@@ -243,8 +248,8 @@
         {
           "kind": "output",
           "match": [
-            11,
-            11
+            12,
+            12
           ]
         }
       ]
@@ -326,6 +331,11 @@
       "inline_assertions": true
     },
     "GUIDE.md#candidate-filters-and-score-filters:1": {
+      "language": "python",
+      "kind": "run",
+      "inline_assertions": true
+    },
+    "GUIDE.md#constraints:1": {
       "language": "python",
       "kind": "run",
       "inline_assertions": true
@@ -668,6 +678,55 @@
         }
       ]
     },
+    "QUERY_LANGUAGE.md#create-inspect-and-drop-property-constraints:1": {
+      "language": "cypher",
+      "kind": "run",
+      "checks": [
+        {
+          "kind": "output",
+          "match": [[{"serial": "D-001"}]]
+        }
+      ]
+    },
+    "QUERY_LANGUAGE.md#create-inspect-and-drop-property-constraints:2": {
+      "language": "cypher",
+      "kind": "run",
+      "setup": [
+        "CREATE CONSTRAINT reading_source FOR ()-[r:READING]->() REQUIRE r.source IS NOT NULL"
+      ],
+      "checks": [
+        {
+          "kind": "output",
+          "match": [[{"name": "reading_source", "properties": ["source"]}]]
+        }
+      ]
+    },
+    "QUERY_LANGUAGE.md#graph-types:1": {
+      "language": "cypher",
+      "kind": "run",
+      "checks": [
+        {
+          "kind": "output",
+          "match": [[{"specification": {"$contains": "PLACED_AT"}}]]
+        }
+      ]
+    },
+    "QUERY_LANGUAGE.md#graph-types:2": {
+      "language": "cypher",
+      "kind": "run",
+      "setup": [
+        "ALTER CURRENT GRAPH TYPE SET { (:Facility => :Managed) }"
+      ],
+      "verify_queries": [
+        "SHOW CURRENT GRAPH TYPE YIELD specification"
+      ],
+      "checks": [
+        {
+          "kind": "output",
+          "match": [[{"specification": {"$regex": "(?s)\\A(?!.*Zone).*Facility"}}]]
+        }
+      ]
+    },
     "QUERY_LANGUAGE.md#strings-and-conversions:1": {
       "language": "cypher",
       "kind": "run",
@@ -696,6 +755,16 @@
               }
             ]
           ]
+        }
+      ]
+    },
+    "QUERY_LANGUAGE.md#cad-geometry-and-placement:1": {
+      "language": "cypher",
+      "kind": "run",
+      "checks": [
+        {
+          "kind": "output",
+          "match": [[{"geometry": {"$regex": "\"kind\"\\s*:\\s*\"bounded_curve\""}, "placement": {"$regex": "\"kind\"\\s*:\\s*\"affine_transform3\""}}]]
         }
       ]
     },

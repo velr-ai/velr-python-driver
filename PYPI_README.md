@@ -341,6 +341,30 @@ covers retained values and moving an idle connection.
 
 ## Features and integrations
 
+### Constraints
+
+Use keys, uniqueness, existence, and type constraints on node properties and
+relationship properties. Constraints cover the full range of stored Velr types,
+including temporal, spatial, CAD, byte, list, and vector values.
+
+```python
+from velr import Velr
+
+with Velr.open() as db:
+    db.run(
+        "CREATE CONSTRAINT device_serial IF NOT EXISTS "
+        "FOR (d:Device) REQUIRE d.serial IS KEY"
+    )
+    db.run("MERGE (:Device {serial: $serial})", params={"serial": "D-001"})
+    assert db.to_records("MATCH (d:Device) RETURN d.serial AS serial") == [
+        {"serial": "D-001"}
+    ]
+```
+
+A key requires the property and keeps its value unique within the label. See
+the [constraint guide](https://velr-ai.github.io/velr-python-driver/velr/guide.html#constraints) and
+[Cypher syntax reference](https://velr-ai.github.io/velr-python-driver/velr/query_language.html#constraints).
+
 ### Quantified path patterns
 
 Use `{2}` to match two repetitions of a path segment. The node variables
@@ -602,10 +626,10 @@ names. Each supports `YIELD` and subsequent query clauses.
 `open_readonly(path)` requires an existing supported database and never creates,
 initializes, migrates, or repairs it. Use `schema_version()`,
 `current_schema_version()`, and `needs_migration()` to inspect compatibility.
-New databases use schema version 11. Supported older databases at versions
-3 through 9 require explicit migration before graph queries and writes. Run `migrate()` or `MIGRATE DATABASE` on a
-writable connection, then reopen any read-only connections. Opening a database
-never migrates it.
+New databases use schema version 12. Databases at versions 3 through 9 or
+version 11 require explicit migration before graph queries and writes. Run
+`migrate()` or `MIGRATE DATABASE` on a writable connection, then reopen any
+read-only connections. Opening a database never migrates it.
 Databases created before Velr 0.2.14 must be recreated by re-importing source
 data. Use the migration check below before querying an older database.
 

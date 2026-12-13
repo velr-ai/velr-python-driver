@@ -437,6 +437,11 @@ def _records_to_arrow_table(rows, *, types: dict | None = None):
 
 _I64_MIN = -(1 << 63)
 _I64_MAX = (1 << 63) - 1
+_QUERY_PARAM_JSON_ENCODER = json.JSONEncoder(
+    ensure_ascii=False,
+    separators=(",", ":"),
+    allow_nan=False,
+)
 _U32_MAX = (1 << 32) - 1
 _ROW_MAP_REQUIRED_COLUMNS_CACHE_MAX = 256
 _row_map_required_columns_cache: dict[tuple[str, str], list[str] | None] = {}
@@ -1435,12 +1440,22 @@ def _json_param_value(value: Any, depth: int = 0) -> Any:
 
 
 def _json_param_bytes(value: Any) -> bytes:
-    return json.dumps(
-        _json_param_value(value),
-        ensure_ascii=False,
-        separators=(",", ":"),
-        allow_nan=False,
-    ).encode("utf-8")
+    # A flat dictionary of builtin scalars needs validation but no copy.
+    if type(value) is dict:
+        for key, item in value.items():
+            if type(key) is not str:
+                break
+            kind = type(item)
+            if item is None or kind is str or kind is bool:
+                continue
+            if kind is int and _I64_MIN <= item <= _I64_MAX:
+                continue
+            if kind is float and math.isfinite(item):
+                continue
+            break
+        else:
+            return _QUERY_PARAM_JSON_ENCODER.encode(value).encode("utf-8")
+    return _QUERY_PARAM_JSON_ENCODER.encode(_json_param_value(value)).encode("utf-8")
 
 
 def _is_query_map(value: Any) -> bool:

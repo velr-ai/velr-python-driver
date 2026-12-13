@@ -448,6 +448,95 @@ assert records == [{"name": "Alice"}, {"name": "Grace"}]
 print(records)
 ```
 
+## Constraints
+
+Run constraint commands with `Velr.run()` on a writable database. A property
+constraint applies to every node with the specified label or every relationship
+with the specified type. Creation validates existing data before installing a
+rule. `CREATE CONSTRAINT ... IF NOT EXISTS` supports repeatable schema setup.
+Inspect the rules with `SHOW CONSTRAINTS` and remove them by name with
+`DROP CONSTRAINT name IF EXISTS`. Uniqueness and key constraints own the indexes
+that enforce them. Drop the constraint when you want to remove its owned index.
+
+| Rule | What it requires |
+| --- | --- |
+| `IS NOT NULL` | The property must be present. |
+| `IS TYPED type` or `IS :: type` | If present, the property must have a matching stored type. |
+| `IS UNIQUE` | Complete property values or tuples must be unique within the scope. Entities missing any part of the tuple are excluded from the uniqueness check. |
+| `IS KEY` | Every listed property must be present, and the complete value or tuple must be unique. |
+
+For `REQUIRE a.property IS TYPED ...`, add a separate existence rule to require
+the property. The compact form `REQUIRE property :: TYPE NOT NULL` combines
+both requirements.
+
+Type constraints cover the full range of stored Velr property types.
+
+- `BOOLEAN`, `STRING`, `INTEGER`, and `FLOAT`
+- `DATE`, `LOCAL TIME`, `ZONED TIME`, `LOCAL DATETIME`, `ZONED DATETIME`, and `DURATION`
+- `POINT`, `GEOMETRY`, `GEOGRAPHY`, `CAD_GEOMETRY`, `AFFINE_TRANSFORM3`, and `BYTES`
+- Bare `LIST` for the stored list family and forms such as `LIST<INTEGER NOT NULL>` for lists of non-null elements of a supported scalar type
+- Bare `VECTOR` for the stored vector family and forms such as `VECTOR<FLOAT32>(3)` to require a coordinate type and dimension
+
+Bare `LIST` also accepts mixed, nested, and nullable lists supplied by native
+writes. Cypher list writes follow the usual property element rules. Qualified
+vectors accept `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER64`, `FLOAT32`,
+and `FLOAT64`, with dimensions from 1 to 4096. Use a union such as
+`INTEGER | STRING` to accept either stored type. Construct native properties
+before writing them. For example, `cadGeometry()` converts versioned CAD JSON
+text to a `CAD_GEOMETRY` value.
+
+Run schema changes and graph writes in separate transactions. Uniqueness is
+checked as writes execute. Existence, type, and graph-label rules are checked
+when a transaction commits, or when an autocommit write finishes. A failed
+check rolls back the uncommitted changes. Catch `ConstraintError` around both
+query execution and `commit()`. The checks apply to batches from `UNWIND` and
+`UNWIND BIND(...)` as well. After an offline import, create the constraints to
+validate the imported rows.
+
+```python
+import json
+
+from velr import ConstraintError, Velr
+
+geometry = json.dumps({
+    "version": 1,
+    "kind": "bounded_curve",
+    "value": {"kind": "polycurve", "segments": [
+        {"kind": "line", "start": [0, 0, 0], "end": [2, 0, 0]},
+    ]},
+})
+
+with Velr.open() as db:
+    db.run("CREATE CONSTRAINT asset_key FOR (a:Asset) REQUIRE (a.site, a.serial) IS KEY")
+    db.run("CREATE CONSTRAINT asset_geometry FOR (a:Asset) REQUIRE a.geometry IS TYPED CAD_GEOMETRY")
+    db.run("CREATE CONSTRAINT asset_geometry_present FOR (a:Asset) REQUIRE a.geometry IS NOT NULL")
+
+    # Supply the required geometry in a second statement before commit.
+    with db.begin_tx() as tx:
+        tx.run("CREATE (:Asset {site: $site, serial: $serial})", params={"site": "west", "serial": "A-1"})
+        tx.run("MATCH (a:Asset {site: 'west', serial: 'A-1'}) SET a.geometry = cadGeometry($geometry)",
+               params={"geometry": geometry})
+        tx.commit()
+
+    try:
+        db.run("MATCH (a:Asset) SET a.geometry = 'raw text'")
+    except ConstraintError as error:
+        assert error.detail == "PropertyTypeViolation"
+    else:
+        raise AssertionError("Expected the CAD property type rule to reject text")
+
+    assert db.to_records("MATCH (a:Asset) RETURN a.serial AS serial") == [{"serial": "A-1"}]
+```
+
+Graph types group property rules with label implications and relationship source
+and target labels. For inline property declarations, append `NOT NULL` to the
+type to require the property. Inspect the active declaration with
+`SHOW CURRENT GRAPH TYPE`. Use `ALTER CURRENT GRAPH TYPE SET`, `ADD`, `ALTER`,
+or `DROP` to replace, extend, revise, or remove rules. `SET` replaces the full
+rule set, including standalone constraints. See the
+[Cypher constraint reference](query_language.html#constraints) for complete syntax,
+type forms, and graph-type examples.
+
 ## Quantified path patterns
 
 Bind the starting stop name as the `origin` query parameter. The example
@@ -1118,10 +1207,10 @@ from velr.driver import Velr
 
 with TemporaryDirectory(prefix="velr-migrate-") as directory:
     with Velr.open(str(Path(directory) / "graph.db")) as db:
-        assert db.schema_version() == db.current_schema_version() == 11
+        assert db.schema_version() == db.current_schema_version() == 12
         assert db.needs_migration() is False
         report = db.migrate()
-        assert report.status == "already_current" and report.from_version == report.to_version == 11
+        assert report.status == "already_current" and report.from_version == report.to_version == 12
         with db.exec_one("MIGRATE DATABASE") as table:
             command_report = table.to_records()
         assert command_report[0]["status"] == "already_current"

@@ -1151,6 +1151,36 @@ def test_query_params_projected_list_of_maps_imports_extra_fields():
         assert got == [("a", "Alpha"), ("b", "Beta")]
 
 
+def test_query_params_preserve_flat_relationship_properties_in_2000_row_batch():
+    properties = [
+        {
+            "line": line,
+            "origin": "módèle",
+            "weight": line + 0.25,
+            "active": line % 2 == 0,
+            "via": "import" if line % 3 == 0 else None,
+        }
+        for line in range(2000)
+    ]
+    with Velr.open(None) as db:
+        db.run("CREATE (:Element {id:'source'}), (:Element {id:'target'})")
+        db.run("CREATE INDEX elementId FOR (n:Element) ON (n.id)")
+        db.run(
+            "UNWIND $rows AS r "
+            "MATCH (a:Element {id:r.s}) MATCH (b:Element {id:r.d}) "
+            "CREATE (a)-[x:OWNS]->(b) SET x = r.p",
+            params={"rows": [{"s": "source", "d": "target", "p": row} for row in properties]},
+        )
+        actual = db.to_records(
+            "MATCH (:Element {id:'source'})-[x:OWNS]->(:Element {id:'target'}) "
+            "RETURN x.line AS line, x.origin AS origin, x.weight AS weight, "
+            "x.active AS active, x.via AS via ORDER BY line"
+        )
+    assert actual == properties
+    assert all(type(row["active"]) is bool for row in actual)
+    assert all(type(row["weight"]) is float for row in actual)
+
+
 def test_query_params_work_in_tx_with_map_properties():
     with Velr.open(None) as db:
         with db.begin_tx() as tx:
