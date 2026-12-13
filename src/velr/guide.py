@@ -458,6 +458,11 @@ Inspect the rules with `SHOW CONSTRAINTS` and remove them by name with
 `DROP CONSTRAINT name IF EXISTS`. Uniqueness and key constraints own the indexes
 that enforce them. Drop the constraint when you want to remove its owned index.
 
+For schema rules defined in a YAML or JSON ontology, the `velr-ontology` package
+can validate the model, compare its rules with the current schema, and apply a
+reviewed plan through your `Velr` connection. See the
+[Python ontology workflow](https://docs.rs/velr-ontology/latest/velr_ontology/guide/index.html#python).
+
 | Rule | What it requires |
 | --- | --- |
 | `IS NOT NULL` | The property must be present. |

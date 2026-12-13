@@ -365,6 +365,10 @@ A key requires the property and keeps its value unique within the label. See
 the [constraint guide](https://velr-ai.github.io/velr-python-driver/velr/guide.html#constraints) and
 [Cypher syntax reference](https://velr-ai.github.io/velr-python-driver/velr/query_language.html#constraints).
 
+Use the `velr-ontology` package with your `Velr` connection to preview and
+install constraints from a YAML or JSON model. See the
+[Python ontology workflow](https://docs.rs/velr-ontology/latest/velr_ontology/guide/index.html#python).
+
 ### Quantified path patterns
 
 Use `{2}` to match two repetitions of a path segment. The node variables

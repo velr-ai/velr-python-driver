@@ -189,6 +189,11 @@ supports property constraints across all stored Velr property types, including
 spatial values, binary data, vectors, CAD geometry, and affine placements.
 Graph types can also require node labels and relationship endpoint labels.
 
+If you maintain your graph schema as a YAML or JSON ontology, you can review
+and apply its supported constraint rules with `velr-admin ontology` or the
+`velr-ontology` package for Rust and Python. See the
+[Velr Ontology guide](https://docs.rs/velr-ontology/latest/velr_ontology/guide/index.html).
+
 ### Create, inspect, and drop property constraints
 
 | Rule | Effect |
