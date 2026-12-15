@@ -13,7 +13,7 @@ from velr.driver import Velr
         (
             {"a": [{"embedding": [1.25, float("inf")]}]},
             ValueError,
-            "floating point query parameters must be finite",
+            "floating point query parameters cannot be infinite",
         ),
     ],
     ids=["par-type", "par-bigint", "par-nonfinite-row-list"],

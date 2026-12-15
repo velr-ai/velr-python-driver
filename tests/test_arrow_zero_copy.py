@@ -1,11 +1,80 @@
 import io
 import gc
+import math
 import os
 import pytest
 
 from velr.driver import Velr, VelrError
 
 pa = pytest.importorskip("pyarrow")  # pyarrow is required for all tests here
+
+
+@pytest.fixture
+def whole_float_query(db):
+    db.run("UNWIND [1.0, 2.0, 3.0] AS x CREATE (:WholeFloat {v:x})")
+    return "MATCH (f:WholeFloat) RETURN f.v AS v ORDER BY v"
+
+
+def test_arrow_preserves_float_type_and_large_integral_values(db, whole_float_query):
+    records = db.to_records(whole_float_query)
+    assert records == [{"v": x} for x in (1.0, 2.0, 3.0)]
+    assert all(type(row["v"]) is float for row in records)
+    arrow = db.to_pyarrow(whole_float_query)
+    assert arrow.schema.field("v").type == pa.float64()
+    assert arrow.column("v").to_pylist() == [1.0, 2.0, 3.0]
+
+    arrow = db.to_pyarrow("UNWIND [null, 1, 1e30, -0.0] AS x RETURN x")
+    assert arrow.schema.field("x").type == pa.float64()
+    values = arrow.column("x").to_pylist()
+    assert values == [None, 1.0, 1e30, -0.0]
+    assert math.copysign(1, values[3]) == -1
+    assert db.to_pyarrow("RETURN 1 AS x").schema.field("x").type == pa.int64()
+
+
+@pytest.mark.parametrize(
+    "values, expected",
+    [
+        ([9007199254740993, 1.0, None], ["9007199254740993", "1", None]),
+        ([1.0, 9007199254740993, None], ["1", "9007199254740993", None]),
+        (
+            [-(2**63), -0.0, 2**63 - 1],
+            ["-9223372036854775808", "-0", "9223372036854775807"],
+        ),
+    ],
+)
+def test_arrow_falls_back_to_utf8_when_float_promotion_would_round_an_integer(db, values, expected):
+    with db.exec_one("UNWIND $values AS x RETURN x", params={"values": values}) as table:
+        arrow = table.to_pyarrow()
+    assert arrow.schema.field("x").type == pa.large_utf8()
+    assert arrow.column("x").to_pylist() == expected
+
+
+def test_arrow_promotes_exactly_representable_large_integers_to_float(db):
+    arrow = db.to_pyarrow("UNWIND [9007199254740994, 1.0] AS x RETURN x")
+    assert arrow.schema.field("x").type == pa.float64()
+    assert arrow.column("x").to_pylist() == [9007199254740994.0, 1.0]
+
+
+@pytest.mark.parametrize("dtype_backend", [None, "numpy_nullable", "pyarrow"])
+def test_pandas_preserves_whole_number_float_columns(db, whole_float_query, dtype_backend):
+    pd = pytest.importorskip("pandas")
+    with db.exec_one(whole_float_query) as table:
+        direct = table.to_pandas(dtype_backend=dtype_backend)
+    shortcut = db.to_pandas(whole_float_query, dtype_backend=dtype_backend)
+    for frame in (direct, shortcut):
+        assert pd.api.types.is_float_dtype(frame["v"].dtype)
+        assert frame["v"].tolist() == [1.0, 2.0, 3.0]
+
+
+def test_polars_preserves_whole_number_float_columns(db, whole_float_query):
+    if os.environ.get("VELRPY_SKIP_POLARS_TESTS") == "1":
+        pytest.skip("Skipping Polars tests on this build host (VELRPY_SKIP_POLARS_TESTS=1)")
+    pl = pytest.importorskip("polars")
+    with db.exec_one(whole_float_query) as table:
+        direct = table.to_polars()
+    for frame in (direct, db.to_polars(whole_float_query)):
+        assert frame.schema["v"] == pl.Float64
+        assert frame["v"].to_list() == [1.0, 2.0, 3.0]
 
 
 def _last_table(db, cypher: str):

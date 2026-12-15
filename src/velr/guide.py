@@ -217,6 +217,11 @@ use `iter_rows()` or a visitor for large results. Text and JSON payloads in
 `Cell` objects are copied and remain usable after the next fetch or after all
 result handles close.
 
+`to_rows()` and `to_records()` preserve NaN and infinities inside numeric
+lists as Python `float` values. A list read as a JSON cell represents those
+members as JSON `null`, decoded to `None` by `Cell.as_python(parse_json=True)`.
+Project a list member as a scalar to read its original float through a cell.
+
 ```python
 from velr.driver import Velr
 
@@ -908,12 +913,16 @@ with TemporaryDirectory(prefix="velr-arrow-ipc-") as directory:
     print(records)
 ```
 
-Arrow and dataframe exports infer a schema per result. Numeric columns may be
-integers/floats; incompatible mixed kinds become strings. Lists, maps, nodes,
-relationships, and paths become JSON UTF-8 strings, rather than nested Arrow
-arrays. Nulls remain null; empty/all-null columns use UTF-8. Inspect exported
-schemas before choosing application dtypes. Exports materialize data and can
-use memory proportional to result size.
+Arrow and dataframe exports infer a schema per result. Columns of floats stay
+floating-point even when every value is a whole number. A mix of integers and
+floats uses UTF-8 strings if converting to floats would round an integer. Use
+`to_records()` or `to_rows()` to retain each Python `int` or `float` in a mixed
+column.
+
+Incompatible mixed kinds use strings. Lists, maps, nodes, relationships, and
+paths become JSON UTF-8 strings. Nulls remain null, and empty or all-null columns
+use UTF-8. Inspect exported schemas before choosing application dtypes. Exports
+materialize data and can use memory proportional to the result size.
 
 ### PyArrow exports and retained IPC buffers
 
@@ -1121,9 +1130,11 @@ fields including `surface`, `source_label`, `target_label`, `required`,
 
 ## Explain plans
 
-`explain()` returns an `ExplainTrace` without executing the query.
-`explain_analyze()` executes it, including writes; use a transaction and rollback
-when those writes should be discarded. These methods accept query text only.
+`explain()` and `explain_analyze()` return plan diagnostics as an
+`ExplainTrace`. Planning may evaluate intermediate steps in a rollback scope.
+Graph changes do not persist, even if an enclosing transaction commits. The
+trace has no actual row counts or execution timings. These methods accept
+query text only.
 Indexed methods inspect plans/steps/statements, `snapshot()` returns owned
 metadata dataclasses, and `to_compact_string()` returns display text. Diagnostic
 text and identifiers can change between versions.
@@ -1140,7 +1151,7 @@ with Velr.open() as db:
     with db.begin_tx() as tx:
         with tx.explain_analyze("CREATE (:Person {name:'Temporary'})") as trace:
             assert trace.plan_count() == 1
-        tx.rollback()
+        tx.commit()
     records = db.to_records("MATCH (p:Person) RETURN count(p) AS count")
 assert len(snapshot) == 1 and records == [{"count": 1}]
 print(len(snapshot), records)
@@ -1195,11 +1206,17 @@ with TemporaryDirectory(prefix="velr-create-") as directory:
 
 ## Schema migration
 
-Opening a database never migrates it. The 0.2.62 runtime creates schema version
-11 and supports migration from schema versions 3 through 9. Migrate supported
-older formats on a writable connection before graph queries or transactions.
-Reopen read-only connections afterward. Databases created before Velr 0.2.14
-require reimporting source data.
+Velr 0.2.70 introduced storage schema version 12. New databases use version 12.
+When upgrading an existing deployment, check `needs_migration()` before
+serving graph queries. A database at version 11, or at versions 3 through 9,
+requires explicit migration. Graph queries on both writable and read-only
+connections raise `MigrationRequiredError` until migration completes.
+
+Back up the database before migrating. Use a writable connection to run
+`migrate()` or `MIGRATE DATABASE`, then reopen any read-only connections.
+Opening a database never migrates it. Migration is one-way. To return to an
+older release that requires version 11 or earlier, restore the backup.
+Databases created before Velr 0.2.14 require reimporting source data.
 
 This complete example uses a fresh database, so the report is `already_current`.
 In application maintenance code, open the existing path and inspect

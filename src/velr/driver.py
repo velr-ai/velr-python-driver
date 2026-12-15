@@ -677,6 +677,27 @@ def _export_arrow_columns_for_bind_chunked(pairs):
     )
 
 
+def _arrow_to_pandas(table, pd, *, dtype_backend: str | None):
+    if dtype_backend is None:
+        return table.to_pandas()
+
+    from pyarrow import types
+
+    def preserve_float_type(arrow_type):
+        # Pin the floating dtype before pandas infers from the values.
+        if types.is_float64(arrow_type):
+            if dtype_backend == "pyarrow":
+                return pd.ArrowDtype(arrow_type)
+            return pd.Float64Dtype()
+        return None
+
+    frame = table.to_pandas(types_mapper=preserve_float_type)
+    try:
+        return frame.convert_dtypes(dtype_backend=dtype_backend)
+    except TypeError:
+        return frame.convert_dtypes()
+
+
 class _ForeignIPC:
     """Own an Arrow IPC buffer allocated by the runtime.
 
@@ -741,15 +762,7 @@ class _ForeignIPC:
         except Exception as e:
             raise VelrError(f"pandas is required for to_pandas(): {e}") from e
 
-        df = tbl.to_pandas()
-
-        if dtype_backend is not None:
-            try:
-                df = df.convert_dtypes(dtype_backend=dtype_backend)
-            except TypeError:
-                df = df.convert_dtypes()
-
-        return df
+        return _arrow_to_pandas(tbl, pd, dtype_backend=dtype_backend)
 
     def to_polars(self):
         """Decode the IPC buffer to a Polars DataFrame."""
@@ -1062,7 +1075,7 @@ class EntityNotFoundError(QueryError):
 
 
 class ConstraintError(QueryError):
-    """A query violates a graph constraint, such as deleting a connected node."""
+    """A query violates a graph constraint or conflicts with an existing schema rule."""
 
     _category = "ConstraintVerificationFailed"
 
@@ -1422,8 +1435,8 @@ def _json_param_value(value: Any, depth: int = 0) -> Any:
             raise ValueError("integer query parameters must fit Cypher INTEGER")
         return value
     if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("floating point query parameters must be finite")
+        if math.isinf(value):
+            raise ValueError("floating point query parameters cannot be infinite")
         return value
     if depth >= 64 and isinstance(value, (Mapping, list, tuple)):
         raise ValueError("query parameter lists and maps can be nested at most 64 levels")
@@ -1455,7 +1468,25 @@ def _json_param_bytes(value: Any) -> bytes:
             break
         else:
             return _QUERY_PARAM_JSON_ENCODER.encode(value).encode("utf-8")
-    return _QUERY_PARAM_JSON_ENCODER.encode(_json_param_value(value)).encode("utf-8")
+    value = _json_param_value(value)
+    try:
+        return _QUERY_PARAM_JSON_ENCODER.encode(value).encode("utf-8")
+    except ValueError:
+        # NaN is the only validated value the ordinary JSON encoder rejects.
+        paths = []
+
+        def replace_nan(item, path):
+            if isinstance(item, float) and math.isnan(item):
+                paths.append([path, "NaN"])
+                return None
+            if isinstance(item, dict):
+                return {key: replace_nan(child, [*path, key]) for key, child in item.items()}
+            if isinstance(item, list):
+                return [replace_nan(child, [*path, index]) for index, child in enumerate(item)]
+            return item
+
+        value = replace_nan(value, [])
+        return b"\x00velr-param-v1\n" + _QUERY_PARAM_JSON_ENCODER.encode([value, paths]).encode("utf-8")
 
 
 def _is_query_map(value: Any) -> bool:
@@ -1541,8 +1572,8 @@ def _fill_param_cell(cell, value: Any, backing: list, row_index: int, column: st
         cell.ty = lib.VELR_INT64
         cell.i64_ = value
     elif isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError(f"query parameter row {row_index}.{column} must be finite")
+        if math.isinf(value):
+            raise ValueError(f"query parameter row {row_index}.{column} cannot be infinite")
         cell.ty = lib.VELR_DOUBLE
         cell.f64_ = value
     elif isinstance(value, str):
@@ -1597,8 +1628,8 @@ def _write_packed_param_cell(
         i64_values[cell_index] = value
         return True
     if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError(f"query parameter row {row_index}.{column} must be finite")
+        if math.isinf(value):
+            raise ValueError(f"query parameter row {row_index}.{column} cannot be infinite")
         cell_types[cell_index] = lib.VELR_DOUBLE
         f64_values[cell_index] = value
         return True
@@ -1858,8 +1889,8 @@ def _set_query_param(
             raise ValueError("integer query parameters must fit Cypher INTEGER")
         rc = _runtime_symbol("velr_query_params_set_i64")(handle, name_view, value, out_err)
     elif isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("floating point query parameters must be finite")
+        if math.isinf(value):
+            raise ValueError("floating point query parameters cannot be infinite")
         rc = _runtime_symbol("velr_query_params_set_f64")(handle, name_view, value, out_err)
     elif isinstance(value, str):
         value_view, value_buf = _strview(value.encode("utf-8"))
@@ -3463,7 +3494,7 @@ class Velr(_NativeHandle):
 
         ``params`` binds openCypher parameters out of band. Query text uses
         ``$name`` and mapping keys omit the leading ``$``. Supported values are
-        ``None``, booleans, signed 64-bit integers, finite floats, strings,
+        ``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
         levels. Named scalar parameters also accept Python date and datetime values.
@@ -3555,7 +3586,7 @@ class Velr(_NativeHandle):
 
         ``params`` binds openCypher parameters out of band. Query text uses
         ``$name`` and mapping keys omit the leading ``$``. Supported values are
-        ``None``, booleans, signed 64-bit integers, finite floats, strings,
+        ``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
         levels. Named scalar parameters also accept Python date and datetime values.
@@ -3656,7 +3687,7 @@ class Velr(_NativeHandle):
 
         ``params`` binds openCypher parameters out of band. Query text uses
         ``$name`` and mapping keys omit the leading ``$``. Supported values are
-        ``None``, booleans, signed 64-bit integers, finite floats, strings,
+        ``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
         levels. Named scalar parameters also accept Python date and datetime values.
@@ -3725,10 +3756,11 @@ class Velr(_NativeHandle):
 
     @_connection_operation
     def explain_analyze(self, cypher: str) -> ExplainTrace:
-        """Execute and profile query text, including its writes.
+        """Return plan diagnostics using EXPLAIN ANALYZE.
 
-        Use ``VelrTx.explain_analyze()`` and roll back its transaction when analyzed
-        writes should be discarded. Accepts NUL-free Unicode ``str`` query text only,
+        Planning may evaluate intermediate steps in a rollback scope. Graph changes
+        do not persist. The trace has no actual row counts or execution timings.
+        Accepts NUL-free Unicode ``str`` query text only,
         without parameters, row caps, timeouts, or cancellation arguments. Keep the
         trace and its parent connection open while reading; close it explicitly or
         use a context manager. Closing the parent closes the trace. Copied snapshots,
@@ -3932,7 +3964,8 @@ class Velr(_NativeHandle):
 
         Accepts query text only, without query parameters or execution controls.
         Use ``exec_one(...).to_pandas()`` for parameterized or controlled queries.
-        Conversion follows ``Table.to_pyarrow``; structured values remain JSON strings.
+        Conversion follows ``Table.to_pyarrow``. Floating columns retain their
+        floating dtype, and structured values remain JSON strings.
 
         Default conversion of nullable 64-bit integer columns can round values
         outside the exact floating-point integer range (``abs(value) > 2**53 - 1``), even when the returned dtype is ``Int64``.
@@ -3943,15 +3976,9 @@ class Velr(_NativeHandle):
         """
         _validate_dtype_backend(dtype_backend)
         pa_tbl = self.to_pyarrow(cypher)
-        df = pa_tbl.to_pandas()
+        import pandas as pd  # type: ignore[import-not-found]
 
-        if dtype_backend is not None:
-            try:
-                df = df.convert_dtypes(dtype_backend=dtype_backend)
-            except TypeError:
-                df = df.convert_dtypes()
-
-        return df
+        return _arrow_to_pandas(pa_tbl, pd, dtype_backend=dtype_backend)
 
     def to_polars(self, cypher: str):
         """Execute a query and return its last table as a Polars DataFrame.
@@ -4451,9 +4478,11 @@ class Table(_NativeHandle):
 
     Arrow IPC and dataframe exports infer column types from the result values.
     Cypher lists, maps, nodes, relationships, and paths become JSON strings in
-    Arrow UTF-8 columns. Numeric columns may use integer or floating-point types;
-    incompatible value kinds in one column become strings. Nulls remain nulls,
-    and empty/all-null columns use UTF-8 string types. Inspect the exported schema
+    Arrow UTF-8 columns. Integer-only columns use integers. Mixed integers and
+    floats use floating-point columns when every integer can be represented exactly.
+    If float conversion would round an integer, the column uses UTF-8 strings.
+    Incompatible value kinds also use strings. Nulls remain nulls, and empty or
+    all-null columns use UTF-8 strings. Inspect the exported schema
     before assigning application-specific dtypes. Use ``to_rows()`` or
     ``to_records()`` for decoded Python lists and dictionaries.
     """
@@ -4668,7 +4697,8 @@ class Table(_NativeHandle):
         arguments raise ``TypeError``. The returned DataFrame remains usable after
         the table closes. Export/dependency failures raise ``VelrError``; conversion
         errors from pandas or PyArrow propagate. Arrow column conversion follows
-        :meth:`to_pyarrow`; structured Cypher values remain JSON strings.
+        :meth:`to_pyarrow`. Floating columns retain their floating dtype, and
+        structured Cypher values remain JSON strings.
 
         Default conversion of nullable 64-bit integer columns can round values
         outside the exact floating-point integer range (``abs(value) > 2**53 - 1``), even when the returned dtype is ``Int64``.
@@ -5817,7 +5847,7 @@ class VelrTx(_NativeHandle):
 
         ``params`` binds openCypher parameters out of band. Query text uses
         ``$name`` and mapping keys omit the leading ``$``. Supported values are
-        ``None``, booleans, signed 64-bit integers, finite floats, strings,
+        ``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
         levels. Named scalar parameters also accept Python date and datetime values.
@@ -5888,7 +5918,7 @@ class VelrTx(_NativeHandle):
 
         ``params`` binds openCypher parameters out of band. Query text uses
         ``$name`` and mapping keys omit the leading ``$``. Supported values are
-        ``None``, booleans, signed 64-bit integers, finite floats, strings,
+        ``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
         levels. Named scalar parameters also accept Python date and datetime values.
@@ -5962,7 +5992,7 @@ class VelrTx(_NativeHandle):
 
         ``params`` binds openCypher parameters out of band. Query text uses
         ``$name`` and mapping keys omit the leading ``$``. Supported values are
-        ``None``, booleans, signed 64-bit integers, finite floats, strings,
+        ``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
         lists/tuples, and mappings with string keys. Values are passed as Cypher
         values, so strings are never interpreted as query text. Limit nested lists/maps to 64
         levels. Named scalar parameters also accept Python date and datetime values.
@@ -6068,10 +6098,11 @@ class VelrTx(_NativeHandle):
         return xp
 
     def explain_analyze(self, cypher: str) -> ExplainTrace:
-        """Execute and profile query text, including its writes.
+        """Return plan diagnostics using EXPLAIN ANALYZE inside this transaction.
 
-        Changes remain part of this transaction and follow its commit/rollback
-        outcome. Accepts NUL-free Unicode ``str`` query text only,
+        Planning may evaluate intermediate steps in a rollback scope. Graph changes
+        do not persist, even if this transaction commits. The trace has no actual
+        row counts or execution timings. Accepts NUL-free Unicode ``str`` query text only,
         without parameters, row caps, timeouts, or cancellation arguments. Keep the
         trace and its parent transaction open while reading; close it explicitly or
         use a context manager. Closing the parent closes the trace. Copied snapshots,

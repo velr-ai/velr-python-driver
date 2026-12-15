@@ -6,7 +6,23 @@ import textwrap
 
 import pytest
 
-from velr.driver import Velr
+from velr.driver import Velr, VelrError
+
+
+def test_nan_parameters_preserve_scalar_nested_and_row_map_types():
+    nan = float("nan")
+    with Velr.open() as db:
+        with db.exec_one(
+            "RETURN isNaN($number), isNaN($nested.values[0]), $nested.values[1], $nested.values[2]",
+            params={"number": nan, "nested": {"values": [nan, "NaN", None]}},
+        ) as table:
+            assert table.to_rows() == [[True, True, "NaN", None]]
+        with db.begin_tx() as tx:
+            tx.run("UNWIND $rows AS row CREATE (:BoundNaN {values: [row.number, row.nested[0]]})",
+                   params={"rows": [{"number": nan, "nested": [nan]}]})
+            with tx.exec_one("MATCH (n:BoundNaN) RETURN isNaN(n.values[0]), isNaN(n.values[1])") as table:
+                assert table.to_rows() == [[True, True]]
+            tx.rollback()
 
 
 def test_plain_python_rows_preserve_top_level_nonfinite_floats():
@@ -47,6 +63,52 @@ def test_write_returns_nested_nonfinite_values_and_commits_once():
         with db.exec_one("CREATE (:Measure) RETURN [1.0 / 0.0] AS values") as table:
             assert table.to_records() == [{"values": [math.inf]}]
         assert db.to_rows("MATCH (n:Measure) RETURN count(n)") == [[1]]
+
+
+def test_stored_nonfinite_numeric_list_survives_reopen(tmp_path):
+    path = tmp_path / "floats.db"
+    with Velr.open(path) as db:
+        db.run("CREATE (:Measure {values: [NaN]})")
+        db.run(
+            "MATCH (n:Measure) "
+            "SET n.values = n.values + [1.0 / 0.0, -1.0 / 0.0, 1]"
+        )
+
+    query = "MATCH (n:Measure) RETURN n.values AS values, n.values[0] AS first"
+    with Velr.open_readonly(path) as db:
+        assert db.to_rows("MATCH (n:Measure) RETURN isNaN(n.values[0])") == [[True]]
+        [[values, first]] = db.to_rows(query)
+        [record] = db.to_records(query)
+        for result in (values, record["values"]):
+            assert math.isnan(result[0])
+            assert result[1:] == [math.inf, -math.inf, 1.0]
+            assert isinstance(result[3], float)
+        assert math.isnan(first)
+        assert math.isnan(record["first"])
+
+        with db.exec_one(query) as table, table.iter_rows() as rows:
+            list_cell, first_cell = next(rows)
+            assert list_cell.as_python(parse_json=True) == [None, None, None, 1.0]
+            assert math.isnan(first_cell.as_python())
+
+
+@pytest.mark.parametrize("invalid", ["[sqrt(-1.0), null]", "[sqrt(-1.0), 'text']", "[[sqrt(-1.0)]]"])
+def test_invalid_nonfinite_property_list_rolls_back_statement(invalid):
+    with Velr.open() as db:
+        db.run("CREATE (:Measure {id: 1, values: [sqrt(-1.0), 1]})")
+        with pytest.raises(VelrError) as error:
+            db.run(f"CREATE (:Measure {{id: 2, values: [1.0 / 0.0]}}), "
+                   f"(:Measure {{id: 3, values: {invalid}}})")
+        assert error.value.detail == "InvalidPropertyType"
+
+        with pytest.raises(VelrError) as error:
+            db.run(f"MATCH (n:Measure {{id: 1}}) SET n.id = 4, n.values = {invalid}")
+        assert error.value.detail == "InvalidPropertyType"
+
+        [[identifier, values]] = db.to_rows("MATCH (n:Measure) RETURN n.id, n.values")
+        assert identifier == 1
+        assert math.isnan(values[0])
+        assert values[1:] == [1.0]
 
 
 def test_deep_parameter_map_raises_a_validation_error():

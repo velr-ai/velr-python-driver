@@ -397,8 +397,11 @@ def test_python_parameter_validation_retains_standard_exceptions():
     with Velr.open() as db:
         with pytest.raises(TypeError):
             db.run("RETURN $value", params={"value": object()})
-        with pytest.raises(ValueError):
-            db.run("RETURN $value", params={"value": float("nan")})
+        with pytest.raises(ValueError) as raised:
+            db.run("RETURN $value", params={"value": float("inf")})
+        assert raised.type is ValueError
+        with db.exec_one("RETURN isNaN($value)", params={"value": float("nan")}) as result:
+            assert result.to_rows() == [[True]]
 
 
 def test_row_callback_exceptions_propagate_unchanged():
@@ -471,6 +474,53 @@ def test_connected_node_delete_preserves_constraint_identity():
         assert raised.value.detail == "DeleteConnectedNode"
         assert raised.value.phase == "runtime"
         assert db.to_rows("MATCH ()-[r:R]->() RETURN count(r)") == [[1]]
+
+
+@pytest.mark.parametrize(
+    "setup, query, detail",
+    [
+        (
+            "CREATE RANGE INDEX existing FOR (n:Thing) ON (n.id)",
+            "CREATE CONSTRAINT new FOR (n:Thing) REQUIRE n.id IS UNIQUE",
+            "ConstraintIndexConflict",
+        ),
+        (
+            "CREATE CONSTRAINT existing FOR (n:Thing) REQUIRE n.id IS UNIQUE",
+            "CREATE CONSTRAINT new FOR (n:Thing) REQUIRE n.id IS KEY",
+            "ConflictingConstraint",
+        ),
+    ],
+)
+def test_constraint_schema_conflicts_have_constraint_errors(setup, query, detail):
+    _require_structured_runtime()
+    with Velr.open() as db:
+        db.run(setup)
+        indexes = db.to_rows("SHOW INDEXES YIELD name RETURN name")
+        constraints = db.to_rows("SHOW CONSTRAINTS YIELD name RETURN name")
+        with pytest.raises(ConstraintError) as raised:
+            db.run(query)
+        error = raised.value
+        assert error.category == "ConstraintVerificationFailed"
+        assert error.detail == detail
+        assert error.phase == "runtime"
+        assert db.to_rows("SHOW INDEXES YIELD name RETURN name") == indexes
+        assert db.to_rows("SHOW CONSTRAINTS YIELD name RETURN name") == constraints
+
+
+@pytest.mark.parametrize("schema_first", [False, True])
+def test_mixed_constraint_schema_and_graph_writes_have_transaction_state_errors(schema_first):
+    _require_structured_runtime()
+    graph = "CREATE (:Thing {id: 1})"
+    schema = "CREATE CONSTRAINT required_id FOR (n:Thing) REQUIRE n.id IS NOT NULL"
+    first, second = (schema, graph) if schema_first else (graph, schema)
+    with Velr.open() as db:
+        with pytest.raises(HandleStateError) as raised, db.begin_tx() as tx:
+            tx.run(first)
+            tx.run(second)
+        assert raised.value.category == "HandleState"
+        assert raised.value.detail == "ForbiddenDueToTransactionType"
+        assert db.to_rows("MATCH (n:Thing) RETURN count(n)") == [[0]]
+        assert db.to_rows("SHOW CONSTRAINTS YIELD name RETURN name") == []
 
 
 def test_deferred_fetch_error_keeps_metadata_after_cursor_cleanup():

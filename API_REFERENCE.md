@@ -325,7 +325,7 @@ A query refers to a graph entity that no longer exists.
 
 ### velr.driver.ConstraintError
 
-A query violates a graph constraint, such as deleting a connected node.
+A query violates a graph constraint or conflicts with an existing schema rule.
 
 ### velr.driver.CypherArithmeticError
 
@@ -1108,7 +1108,7 @@ execution, or skip write side effects.
 
 ``params`` binds openCypher parameters out of band. Query text uses
 ``$name`` and mapping keys omit the leading ``$``. Supported values are
-``None``, booleans, signed 64-bit integers, finite floats, strings,
+``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -1183,7 +1183,7 @@ with ``max_result_rows=5`` emits at most five rows.
 
 ``params`` binds openCypher parameters out of band. Query text uses
 ``$name`` and mapping keys omit the leading ``$``. Supported values are
-``None``, booleans, signed 64-bit integers, finite floats, strings,
+``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -1244,7 +1244,7 @@ requires the query to produce exactly one result table, even when
 
 ``params`` binds openCypher parameters out of band. Query text uses
 ``$name`` and mapping keys omit the leading ``$``. Supported values are
-``None``, booleans, signed 64-bit integers, finite floats, strings,
+``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -1304,10 +1304,11 @@ text or a NUL in ``cypher`` raises ``ValueError``.
 explain_analyze(cypher: str) -> ExplainTrace
 ```
 
-Execute and profile query text, including its writes.
+Return plan diagnostics using EXPLAIN ANALYZE.
 
-Use ``VelrTx.explain_analyze()`` and roll back its transaction when analyzed
-writes should be discarded. Accepts NUL-free Unicode ``str`` query text only,
+Planning may evaluate intermediate steps in a rollback scope. Graph changes
+do not persist. The trace has no actual row counts or execution timings.
+Accepts NUL-free Unicode ``str`` query text only,
 without parameters, row caps, timeouts, or cancellation arguments. Keep the
 trace and its parent connection open while reading; close it explicitly or
 use a context manager. Closing the parent closes the trace. Copied snapshots,
@@ -1394,7 +1395,8 @@ conversion errors propagate as standard Python exceptions.
 
 Accepts query text only, without query parameters or execution controls.
 Use ``exec_one(...).to_pandas()`` for parameterized or controlled queries.
-Conversion follows ``Table.to_pyarrow``; structured values remain JSON strings.
+Conversion follows ``Table.to_pyarrow``. Floating columns retain their
+floating dtype, and structured values remain JSON strings.
 
 Default conversion of nullable 64-bit integer columns can round values
 outside the exact floating-point integer range (``abs(value) > 2**53 - 1``), even when the returned dtype is ``Int64``.
@@ -1744,9 +1746,11 @@ materialize data and return objects that remain usable after this table closes.
 
 Arrow IPC and dataframe exports infer column types from the result values.
 Cypher lists, maps, nodes, relationships, and paths become JSON strings in
-Arrow UTF-8 columns. Numeric columns may use integer or floating-point types;
-incompatible value kinds in one column become strings. Nulls remain nulls,
-and empty/all-null columns use UTF-8 string types. Inspect the exported schema
+Arrow UTF-8 columns. Integer-only columns use integers. Mixed integers and
+floats use floating-point columns when every integer can be represented exactly.
+If float conversion would round an integer, the column uses UTF-8 strings.
+Incompatible value kinds also use strings. Nulls remain nulls, and empty or
+all-null columns use UTF-8 strings. Inspect the exported schema
 before assigning application-specific dtypes. Use ``to_rows()`` or
 ``to_records()`` for decoded Python lists and dictionaries.
 
@@ -1792,7 +1796,8 @@ Requires pandas and PyArrow. ``dtype_backend`` defaults to
 arguments raise ``TypeError``. The returned DataFrame remains usable after
 the table closes. Export/dependency failures raise ``VelrError``; conversion
 errors from pandas or PyArrow propagate. Arrow column conversion follows
-:meth:`to_pyarrow`; structured Cypher values remain JSON strings.
+:meth:`to_pyarrow`. Floating columns retain their floating dtype, and
+structured Cypher values remain JSON strings.
 
 Default conversion of nullable 64-bit integer columns can round values
 outside the exact floating-point integer range (``abs(value) > 2**53 - 1``), even when the returned dtype is ``Int64``.
@@ -2237,7 +2242,7 @@ execution, or skip write side effects.
 
 ``params`` binds openCypher parameters out of band. Query text uses
 ``$name`` and mapping keys omit the leading ``$``. Supported values are
-``None``, booleans, signed 64-bit integers, finite floats, strings,
+``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -2295,7 +2300,7 @@ execution, or skip write side effects.
 
 ``params`` binds openCypher parameters out of band. Query text uses
 ``$name`` and mapping keys omit the leading ``$``. Supported values are
-``None``, booleans, signed 64-bit integers, finite floats, strings,
+``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -2355,7 +2360,7 @@ with ``max_result_rows=5`` emits at most five rows.
 
 ``params`` binds openCypher parameters out of band. Query text uses
 ``$name`` and mapping keys omit the leading ``$``. Supported values are
-``None``, booleans, signed 64-bit integers, finite floats, strings,
+``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -2413,7 +2418,7 @@ requires the query to produce exactly one result table, even when
 
 ``params`` binds openCypher parameters out of band. Query text uses
 ``$name`` and mapping keys omit the leading ``$``. Supported values are
-``None``, booleans, signed 64-bit integers, finite floats, strings,
+``None``, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -2473,10 +2478,11 @@ text or a NUL in ``cypher`` raises ``ValueError``.
 explain_analyze(cypher: str) -> ExplainTrace
 ```
 
-Execute and profile query text, including its writes.
+Return plan diagnostics using EXPLAIN ANALYZE inside this transaction.
 
-Changes remain part of this transaction and follow its commit/rollback
-outcome. Accepts NUL-free Unicode ``str`` query text only,
+Planning may evaluate intermediate steps in a rollback scope. Graph changes
+do not persist, even if this transaction commits. The trace has no actual
+row counts or execution timings. Accepts NUL-free Unicode ``str`` query text only,
 without parameters, row caps, timeouts, or cancellation arguments. Keep the
 trace and its parent transaction open while reading; close it explicitly or
 use a context manager. Closing the parent closes the trace. Copied snapshots,

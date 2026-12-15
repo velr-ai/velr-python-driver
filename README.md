@@ -7,6 +7,14 @@ for detailed workflows and the
 [API reference](https://velr-ai.github.io/velr-python-driver/velr/driver.html)
 for complete argument and lifetime contracts.
 
+## Upgrading an existing database
+
+Velr 0.2.70 introduced storage schema version 12. Before running graph queries
+against an existing schema 11 file, back it up and run `migrate()` on a writable
+connection. Reopen read-only connections after migration. To return to an older
+release that requires schema 11, restore the backup.
+[Schema migration guide](https://velr-ai.github.io/velr-python-driver/velr/guide.html#schema-migration)
+
 ## Requirements and installation
 
 Python 3.12 or later is required. Prebuilt wheels include the runtime for macOS
@@ -619,8 +627,9 @@ with Velr.open() as db:
 Graph shape reports labels, relationship types, properties, observed types, and
 counts. Explain traces can also be copied with `snapshot()`. Copied snapshots
 and strings survive handle closure. Explain methods accept query text without
-parameter bindings or query-control options. `explain()` does
-not execute the query; `explain_analyze()` executes it, including writes.
+parameter bindings or query-control options. Both `explain()` and
+`explain_analyze()` return plan diagnostics. Graph changes do not persist and
+the trace has no actual row counts or execution timings.
 `SHOW INDEXES` lists indexes and their configuration. `CALL db.labels()`,
 `CALL db.relationshipTypes()`, and `CALL db.propertyKeys()` list graph catalog
 names. Each supports `YIELD` and subsequent query clauses.
