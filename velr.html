@@ -1589,7 +1589,7 @@ existing index has the wrong index family or graph entity kind.</p>
     </div>
     <a class="headerlink" href="#ConstraintError"></a>
     
-            <div class="docstring"><p>A query violates a graph constraint, such as deleting a connected node.</p>
+            <div class="docstring"><p>A query violates a graph constraint or conflicts with an existing schema rule.</p>
 </div>
 
 
@@ -3549,7 +3549,7 @@ execution, or skip write side effects.</p>
 
 <p><code>params</code> binds openCypher parameters out of band. Query text uses
 <code>$name</code> and mapping keys omit the leading <code>$</code>. Supported values are
-<code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
+<code>None</code>, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -3639,7 +3639,7 @@ with <code>max_result_rows=5</code> emits at most five rows.</p>
 
 <p><code>params</code> binds openCypher parameters out of band. Query text uses
 <code>$name</code> and mapping keys omit the leading <code>$</code>. Supported values are
-<code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
+<code>None</code>, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -3708,7 +3708,7 @@ requires the query to produce exactly one result table, even when
 
 <p><code>params</code> binds openCypher parameters out of band. Query text uses
 <code>$name</code> and mapping keys omit the leading <code>$</code>. Supported values are
-<code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
+<code>None</code>, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -3781,10 +3781,11 @@ text or a NUL in <code>cypher</code> raises <code>ValueError</code>.</p>
     </div>
     <a class="headerlink" href="#Velr.explain_analyze"></a>
     
-            <div class="docstring"><p>Execute and profile query text, including its writes.</p>
+            <div class="docstring"><p>Return plan diagnostics using EXPLAIN ANALYZE.</p>
 
-<p>Use <code><a href="#VelrTx.explain_analyze">VelrTx.explain_analyze()</a></code> and roll back its transaction when analyzed
-writes should be discarded. Accepts NUL-free Unicode <code>str</code> query text only,
+<p>Planning may evaluate intermediate steps in a rollback scope. Graph changes
+do not persist. The trace has no actual row counts or execution timings.
+Accepts NUL-free Unicode <code>str</code> query text only,
 without parameters, row caps, timeouts, or cancellation arguments. Keep the
 trace and its parent connection open while reading; close it explicitly or
 use a context manager. Closing the parent closes the trace. Copied snapshots,
@@ -3899,7 +3900,8 @@ conversion errors propagate as standard Python exceptions.</p>
 
 <p>Accepts query text only, without query parameters or execution controls.
 Use <code>exec_one(...).to_pandas()</code> for parameterized or controlled queries.
-Conversion follows <code><a href="#Table.to_pyarrow">Table.to_pyarrow</a></code>; structured values remain JSON strings.</p>
+Conversion follows <code><a href="#Table.to_pyarrow">Table.to_pyarrow</a></code>. Floating columns retain their
+floating dtype, and structured values remain JSON strings.</p>
 
 <p>Default conversion of nullable 64-bit integer columns can round values
 outside the exact floating-point integer range (<code>abs(value) &gt; 2**53 - 1</code>), even when the returned dtype is <code>Int64</code>.
@@ -4354,9 +4356,11 @@ materialize data and return objects that remain usable after this table closes.<
 
 <p>Arrow IPC and dataframe exports infer column types from the result values.
 Cypher lists, maps, nodes, relationships, and paths become JSON strings in
-Arrow UTF-8 columns. Numeric columns may use integer or floating-point types;
-incompatible value kinds in one column become strings. Nulls remain nulls,
-and empty/all-null columns use UTF-8 string types. Inspect the exported schema
+Arrow UTF-8 columns. Integer-only columns use integers. Mixed integers and
+floats use floating-point columns when every integer can be represented exactly.
+If float conversion would round an integer, the column uses UTF-8 strings.
+Incompatible value kinds also use strings. Nulls remain nulls, and empty or
+all-null columns use UTF-8 strings. Inspect the exported schema
 before assigning application-specific dtypes. Use <code><a href="#Table.to_rows">to_rows()</a></code> or
 <code><a href="#Table.to_records">to_records()</a></code> for decoded Python lists and dictionaries.</p>
 </div>
@@ -4422,7 +4426,8 @@ Export materializes data and may use memory proportional to the result size.</p>
 arguments raise <code>TypeError</code>. The returned DataFrame remains usable after
 the table closes. Export/dependency failures raise <code><a href="#VelrError">VelrError</a></code>; conversion
 errors from pandas or PyArrow propagate. Arrow column conversion follows
-<code><a href="#Table.to_pyarrow">to_pyarrow()</a></code>; structured Cypher values remain JSON strings.</p>
+<code><a href="#Table.to_pyarrow">to_pyarrow()</a></code>. Floating columns retain their floating dtype, and
+structured Cypher values remain JSON strings.</p>
 
 <p>Default conversion of nullable 64-bit integer columns can round values
 outside the exact floating-point integer range (<code>abs(value) &gt; 2**53 - 1</code>), even when the returned dtype is <code>Int64</code>.
@@ -4965,7 +4970,7 @@ execution, or skip write side effects.</p>
 
 <p><code>params</code> binds openCypher parameters out of band. Query text uses
 <code>$name</code> and mapping keys omit the leading <code>$</code>. Supported values are
-<code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
+<code>None</code>, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -5029,7 +5034,7 @@ execution, or skip write side effects.</p>
 
 <p><code>params</code> binds openCypher parameters out of band. Query text uses
 <code>$name</code> and mapping keys omit the leading <code>$</code>. Supported values are
-<code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
+<code>None</code>, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -5097,7 +5102,7 @@ with <code>max_result_rows=5</code> emits at most five rows.</p>
 
 <p><code>params</code> binds openCypher parameters out of band. Query text uses
 <code>$name</code> and mapping keys omit the leading <code>$</code>. Supported values are
-<code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
+<code>None</code>, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -5163,7 +5168,7 @@ requires the query to produce exactly one result table, even when
 
 <p><code>params</code> binds openCypher parameters out of band. Query text uses
 <code>$name</code> and mapping keys omit the leading <code>$</code>. Supported values are
-<code>None</code>, booleans, signed 64-bit integers, finite floats, strings,
+<code>None</code>, booleans, signed 64-bit integers, finite floats, NaN, strings,
 lists/tuples, and mappings with string keys. Values are passed as Cypher
 values, so strings are never interpreted as query text. Limit nested lists/maps to 64
 levels. Named scalar parameters also accept Python date and datetime values.
@@ -5236,10 +5241,11 @@ text or a NUL in <code>cypher</code> raises <code>ValueError</code>.</p>
     </div>
     <a class="headerlink" href="#VelrTx.explain_analyze"></a>
     
-            <div class="docstring"><p>Execute and profile query text, including its writes.</p>
+            <div class="docstring"><p>Return plan diagnostics using EXPLAIN ANALYZE inside this transaction.</p>
 
-<p>Changes remain part of this transaction and follow its commit/rollback
-outcome. Accepts NUL-free Unicode <code>str</code> query text only,
+<p>Planning may evaluate intermediate steps in a rollback scope. Graph changes
+do not persist, even if this transaction commits. The trace has no actual
+row counts or execution timings. Accepts NUL-free Unicode <code>str</code> query text only,
 without parameters, row caps, timeouts, or cancellation arguments. Keep the
 trace and its parent transaction open while reading; close it explicitly or
 use a context manager. Closing the parent closes the trace. Copied snapshots,

@@ -30,6 +30,7 @@
             <ul>
   <li><a href="#velr-python-driver">Velr Python driver</a>
   <ul>
+    <li><a href="#upgrading-an-existing-database">Upgrading an existing database</a></li>
     <li><a href="#requirements-and-installation">Requirements and installation</a></li>
     <li><a href="#quick-start">Quick start</a></li>
     <li><a href="#queries-and-results">Queries and results</a></li>
@@ -66,6 +67,14 @@ Use the <a href="https://velr-ai.github.io/velr-python-driver/velr/guide.html">d
 for detailed workflows and the
 <a href="https://velr-ai.github.io/velr-python-driver/velr/driver.html">API reference</a>
 for complete argument and lifetime contracts.</p>
+
+<h2 id="upgrading-an-existing-database">Upgrading an existing database</h2>
+
+<p>Velr 0.2.70 introduced storage schema version 12. Before running graph queries
+against an existing schema 11 file, back it up and run <code>migrate()</code> on a writable
+connection. Reopen read-only connections after migration. To return to an older
+release that requires schema 11, restore the backup.
+<a href="https://velr-ai.github.io/velr-python-driver/velr/guide.html#schema-migration">Schema migration guide</a></p>
 
 <h2 id="requirements-and-installation">Requirements and installation</h2>
 
@@ -750,8 +759,9 @@ v2 bytes; it does not accept the Arrow IPC streaming format.</p>
 <p>Graph shape reports labels, relationship types, properties, observed types, and
 counts. Explain traces can also be copied with <code>snapshot()</code>. Copied snapshots
 and strings survive handle closure. Explain methods accept query text without
-parameter bindings or query-control options. <code>explain()</code> does
-not execute the query; <code>explain_analyze()</code> executes it, including writes.
+parameter bindings or query-control options. Both <code>explain()</code> and
+<code>explain_analyze()</code> return plan diagnostics. Graph changes do not persist and
+the trace has no actual row counts or execution timings.
 <code>SHOW INDEXES</code> lists indexes and their configuration. <code>CALL db.labels()</code>,
 <code>CALL db.relationshipTypes()</code>, and <code>CALL db.propertyKeys()</code> list graph catalog
 names. Each supports <code>YIELD</code> and subsequent query clauses.</p>

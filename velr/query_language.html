@@ -76,7 +76,9 @@ not substitute labels, relationship types, property names, or query clauses.</p>
 </div>
 
 <p>Drivers accept nulls, booleans, signed 64-bit integers, finite floating-point
-numbers, strings, lists, and maps with string keys. Consult the driver reference
+numbers, NaN, strings, lists, and maps with string keys. NaN also works inside
+parameter lists and maps. To pass an infinity, bind its name as text and use
+<code>toFloat($value)</code> in the query. Consult the driver reference
 for the corresponding host-language types and validation errors. Query results
 can additionally contain graph entities, paths, and temporal values; use the
 driver's typed or decoded result APIs to read them.</p>
@@ -216,7 +218,9 @@ the individual nodes and relationships for the current repetition.</p>
 Place legacy variable-length relationships such as <code>-[:R*1..3]-&gt;</code> in a
 separate <code>MATCH</code> clause when the query also uses a quantified path pattern.
 Use the variable-length relationship syntax with <code>shortestPath</code> and
-<code>allShortestPaths</code>.</p>
+<code>allShortestPaths</code>. A positive lower bound requires distinct endpoints.
+With a zero lower bound, two endpoint variables bound to the same node can
+return a path with one node and no relationships.</p>
 
 <h3 id="lists-maps-and-subqueries">Lists, maps, and subqueries</h3>
 
@@ -233,6 +237,23 @@ accumulator; a null list returns null. A pattern comprehension such as
 <p>Cypher lists stored as properties require a single element type. A list of
 integers and floats is stored as floats. Lists used as intermediate query values
 or returned directly may mix element types.</p>
+
+<p>Flat numeric property lists preserve <code>NaN</code>, <code>Infinity</code>, and <code>-Infinity</code>.
+A property list containing any of these values must be flat and contain only
+numeric members. Use their names as Cypher literals or pass their names as
+strings to <code>toFloat()</code>. The literals are case-insensitive, and <code>Inf</code> is an
+alias for <code>Infinity</code>.</p>
+
+<p><code>NaN = NaN</code> returns <code>false</code>, including when list equality compares two NaN
+members. Use <code>isNaN(value)</code> to detect NaN. In ascending order, NaN sorts after
+positive infinity and before null. <code>DISTINCT</code> and grouping treat NaN values as
+equivalent, including when corresponding members of lists are NaN.</p>
+
+<p>Velr's JSON results encode non-finite floats as <code>null</code>, including members of
+lists returned as JSON cells. To read the original float through a driver's
+typed results, project the member directly with <code>RETURN n.samples[0] AS sample</code>
+or use <code>UNWIND</code> to return one member per row. To carry its value through a JSON
+export, project <code>toString(n.samples[0])</code> as text.</p>
 
 <p>List access requires an integer index; map access requires a string key.
 A null index or key returns null. List slices use integer bounds, for example
@@ -289,8 +310,13 @@ Returning subqueries provide columns to an outer query; include the final outer
 </div>
 
 <p>APOC functions are not supplied by Velr.
-Use numeric <code>id(entity)</code> when an entity identifier is needed; <code>elementId()</code> is
-not supported.</p>
+Use <code>elementId(entity)</code> for the opaque string identifier of a node or
+relationship. It returns null for null. A database's node and relationship
+identifiers are distinct within a transaction. Use application properties as
+durable identifiers. The numeric <code>id(entity)</code> function and the legacy entity
+JSON fields retain their formats. A returned node and relationship can carry
+the same legacy <code>elementId</code> field. Project <code>elementId(entity)</code> explicitly
+when you need the distinct identifiers in a query.</p>
 
 <h2 id="constraints">Constraints</h2>
 
@@ -396,6 +422,13 @@ existing index names. An existing range index on the same label or relationship
 type and property list conflicts with a new uniqueness or key constraint.
 Remove graph element rules with graph-type commands. Existing graph data
 remains in place when you drop a rule.</p>
+
+<p>For single-property node <code>UNIQUE</code> and <code>KEY</code> constraints, the owned index
+supports full-value string equality seeks, including seeks used to match
+relationship endpoints. For a database that already had these constraints
+before this support, run <code>MIGRATE DATABASE</code> on a standalone writable connection
+to build the derived indexes. This index upgrade keeps the schema version at
+12.</p>
 
 <h3 id="supported-property-types">Supported property types</h3>
 
@@ -578,8 +611,12 @@ to include the coordinate reference identifier in their keys.</p>
 requests to the leader. Constraint replay requires compact schema version 12
 and compatible replicas. Every replica must support constraint schema changes
 before the leader can propose them. Graph-type <code>ALTER</code> and <code>DROP</code> require V2
-constraint replay support throughout the group. Replicas commit the constraint
-catalog and owned indexes together and maintain them as writes apply.</p>
+constraint replay support throughout the group. Changes to full-value owned
+indexes require V3 constraint replay support. To build missing derived indexes
+on an existing replicated database, run <code>CREATE CONSTRAINT ... IF NOT EXISTS</code>
+on the upgraded leader using the name, label, property, and kind of an existing
+single-property node key or uniqueness constraint. Replicas commit the
+constraint catalog and owned indexes together and maintain them as writes apply.</p>
 
 <h2 id="functions">Functions</h2>
 
@@ -651,7 +688,7 @@ Square brackets in a signature denote optional arguments.</p>
 <tbody>
 <tr>
   <td><code>size(value)</code></td>
-  <td>Size of a string or list.</td>
+  <td>Number of characters in a string, items in a list, or coordinates in a vector.</td>
 </tr>
 <tr>
   <td><code>head(list)</code>, <code>last(list)</code></td>
@@ -796,9 +833,11 @@ legacy relation source. A string supplied as a query parameter is a scalar.</p>
 <code>left</code> and <code>right</code> require nonnegative integer lengths when text is present.</p>
 
 <p><code>toInteger</code> accepts booleans (<code>0</code>/<code>1</code>), numbers (truncated toward zero), strings,
-and null. Invalid or unrepresentable numeric/string conversions return null;
-lists and maps raise <code>TypeError</code>. <code>toFloat</code> accepts numbers, strings, and null;
-invalid or non-finite string conversions return null, while booleans, lists,
+and null. A numeric <code>NaN</code> converts to <code>0</code>. The string <code>'NaN'</code> and other invalid
+or unrepresentable conversions return null. Lists and maps raise <code>TypeError</code>.
+<code>toFloat</code> accepts numbers, strings, and null.
+Invalid numeric text returns null. The strings <code>'NaN'</code>, <code>'Infinity'</code>, and
+<code>'-Infinity'</code> return the corresponding floating-point values. Booleans, lists,
 and maps raise <code>TypeError</code>. <code>toBoolean</code> accepts booleans, integers, strings,
 and null. Zero returns <code>false</code> and other integers return <code>true</code>. The strings
 <code>'true'</code> and <code>'false'</code> are recognized case-insensitively after trimming
@@ -932,6 +971,10 @@ the <code>velr-types</code> driver guide.</p>
   <td>Rounded up or down.</td>
 </tr>
 <tr>
+  <td><code>isNaN(number)</code></td>
+  <td>Checks whether a number is <code>NaN</code>. Null returns null.</td>
+</tr>
+<tr>
   <td><code>round(number[, precision])</code></td>
   <td>Rounded value; precision defaults to zero.</td>
 </tr>
@@ -977,18 +1020,22 @@ the <code>velr-types</code> driver guide.</p>
 <p>Use <code>DISTINCT</code> inside an aggregate to remove repeated inputs.
 <code>count()</code> is accepted as an alias of <code>count(*)</code>; prefer <code>count(*)</code> for portable
 queries. <code>sum</code> and <code>avg</code> skip nulls and require numeric inputs. Convert numeric
-strings explicitly, for example <code>sum(toFloat(n.amount))</code>. With no non-null
-inputs, <code>sum</code> returns <code>0</code> and <code>avg</code> returns null.</p>
+strings explicitly, for example <code>sum(toFloat(n.amount))</code>. Both aggregates return
+NaN when the inputs contain NaN or contain both positive and negative infinity.
+With no non-null inputs, <code>sum</code> returns <code>0</code> and <code>avg</code> returns null.</p>
 
-<p><code>sqrt</code>, <code>floor</code>, and <code>round</code> accept numbers or null; incompatible values raise
-<code>TypeError</code>. <code>round</code> accepts integer or finite floating-point precision,
-truncating floats toward zero. A negative resulting integer precision, non-finite precision, and a NaN input
-to <code>round</code> raise <code>ArgumentError</code>. <code>sqrt</code> and <code>floor</code> propagate NaN.
+<p><code>sqrt</code>, <code>floor</code>, and <code>round</code> accept numbers or null. Incompatible values raise
+<code>TypeError</code>. All three propagate a NaN input. <code>round</code> truncates a finite
+floating-point precision toward zero and treats a NaN precision as zero.
+Negative resulting precision and infinite precision raise <code>ArgumentError</code>.
 Integer overflow and integer division or modulo by zero raise <code>ArithmeticError</code>.</p>
 
-<p>Percentiles require finite numeric inputs and a percentile in <code>0.0..1.0</code>,
-inclusive, constant within each group. Null inputs are skipped. Incompatible
-types raise <code>TypeError</code>; invalid percentiles raise <code>ArgumentError</code>.</p>
+<p>Percentiles accept finite numbers and NaN as values. They skip nulls and sort
+NaN after finite numbers. <code>percentileDisc</code> returns NaN if it selects that value,
+and <code>percentileCont</code> returns NaN if it selects or interpolates with that value.
+The percentile argument must be constant within each group and in the inclusive
+range <code>0.0..1.0</code>. Incompatible types raise <code>TypeError</code>, and invalid arguments
+raise <code>ArgumentError</code>.</p>
 
 <div class="pdoc-code codehilite">
 <pre><span></span><code><span class="k">UNWIND</span><span class="w"> </span><span class="o">[</span><span class="m">1</span><span class="p">,</span><span class="w"> </span><span class="m">2</span><span class="p">,</span><span class="w"> </span><span class="m">3</span><span class="o">]</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">value</span>
@@ -1330,7 +1377,7 @@ index with pending changes, commit or roll back before searching it.</p>
 </tr>
 <tr>
   <td>Inspect a query</td>
-  <td><code>EXPLAIN</code> or the driver's explain API. <code>EXPLAIN ANALYZE</code> executes the query, including writes.</td>
+  <td><code>EXPLAIN</code>, <code>EXPLAIN ANALYZE</code>, or the driver's explain API.</td>
 </tr>
 <tr>
   <td>Apply database migrations</td>
@@ -1343,6 +1390,18 @@ index with pending changes, commit or roll back before searching it.</p>
 </tbody>
 </table>
 
+<p>Both explain commands return plan diagnostics. Planning may evaluate
+intermediate steps in a rollback scope. Graph changes do not persist, even if
+an enclosing transaction commits. Traces contain no actual row counts or
+execution timings. Use <code>EXPLAIN</code> to inspect native procedure calls.</p>
+
+<p>A standalone procedure call accepts <code>YIELD *</code>, for example
+<code>CALL db.labels() YIELD *</code>. Name the output columns explicitly when adding
+another clause, as in <code>CALL db.labels() YIELD label RETURN label</code>.</p>
+
+<p>The <code>PROFILE</code> query prefix and dynamic label or relationship type expressions
+using <code>$(...)</code> are unsupported.</p>
+
 <p>Driver row caps limit returned rows per result table. They preserve column
 metadata when zero, honor a query's <code>LIMIT</code>, and do not prevent write effects or
 limit execution time. Use query deadlines or cancellation where supported.
@@ -1353,7 +1412,10 @@ handle errors around the complete operation and release results afterward.</p>
 migrated before graph queries or writes. Opening never migrates automatically.
 Use <code>schema_version()</code>, <code>current_schema_version()</code>, and <code>needs_migration()</code> (or
 their language equivalents) to inspect compatibility, then migrate on a writable
-connection. Reopen read-only connections after migration. Catalog introspection
+connection. Schema migration is one-way. An older runtime cannot open a file
+whose schema version is newer than it supports. Keep a database backup before
+migrating if you need to return to the older runtime. Reopen read-only
+connections after migration. Catalog introspection
 describes supported catalogs; it does not imply <code>SHOW FUNCTIONS</code> or
 <code>SHOW PROCEDURES</code> support.</p>
 </div>

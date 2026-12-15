@@ -1247,9 +1247,10 @@ property streams as <code>null</code> for excluded nodes. Combine <code>nodeLabe
 no nodes leaves the catalog unchanged. The mutate estimate includes storage
 for the full projection's embedding column when the call publishes a property.
 <code>gds.fastRP.write</code> saves embeddings to the database property named by
-<code>writeProperty</code> as <code>VECTOR</code> values with
-<code>FLOAT64</code> coordinates. Use <code>toFloatList(n.storedEmbedding)</code> to read individual
-coordinates or to use the stored vector in a list comprehension or <code>reduce()</code>.
+<code>writeProperty</code> as <code>VECTOR</code> values with <code>FLOAT64</code> coordinates. Use
+<code>size(n.storedEmbedding)</code> to get the vector dimension. Use
+<code>toFloatList(n.storedEmbedding)</code> to read individual coordinates or to use the
+stored vector in a list comprehension or <code>reduce()</code>.
 Writeback supports 1 through 65,535 coordinates per vector. Mutate and write return the same columns as stats plus
 <code>nodePropertiesWritten</code> and <code>mutateMillis</code> or <code>writeMillis</code>, respectively.
 All four <code>gds.fastRP</code> modes have a matching <code>.estimate</code>.</p>

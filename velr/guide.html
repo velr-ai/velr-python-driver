@@ -326,6 +326,11 @@ use <code>iter_rows()</code> or a visitor for large results. Text and JSON paylo
 <code>Cell</code> objects are copied and remain usable after the next fetch or after all
 result handles close.</p>
 
+<p><code>to_rows()</code> and <code>to_records()</code> preserve NaN and infinities inside numeric
+lists as Python <code>float</code> values. A list read as a JSON cell represents those
+members as JSON <code>null</code>, decoded to <code>None</code> by <code>Cell.as_python(parse_json=True)</code>.
+Project a list member as a scalar to read its original float through a cell.</p>
+
 <div class="pdoc-code codehilite">
 <pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn"><a href="driver.html">velr.driver</a></span><span class="w"> </span><span class="kn">import</span> <span class="n">Velr</span>
 
@@ -1096,12 +1101,16 @@ binds the bytes as queryable input. Bind operations alone do not create graph da
 </code></pre>
 </div>
 
-<p>Arrow and dataframe exports infer a schema per result. Numeric columns may be
-integers/floats; incompatible mixed kinds become strings. Lists, maps, nodes,
-relationships, and paths become JSON UTF-8 strings, rather than nested Arrow
-arrays. Nulls remain null; empty/all-null columns use UTF-8. Inspect exported
-schemas before choosing application dtypes. Exports materialize data and can
-use memory proportional to result size.</p>
+<p>Arrow and dataframe exports infer a schema per result. Columns of floats stay
+floating-point even when every value is a whole number. A mix of integers and
+floats uses UTF-8 strings if converting to floats would round an integer. Use
+<code>to_records()</code> or <code>to_rows()</code> to retain each Python <code>int</code> or <code>float</code> in a mixed
+column.</p>
+
+<p>Incompatible mixed kinds use strings. Lists, maps, nodes, relationships, and
+paths become JSON UTF-8 strings. Nulls remain null, and empty or all-null columns
+use UTF-8. Inspect exported schemas before choosing application dtypes. Exports
+materialize data and can use memory proportional to the result size.</p>
 
 <h3 id="pyarrow-exports-and-retained-ipc-buffers">PyArrow exports and retained IPC buffers</h3>
 
@@ -1316,9 +1325,11 @@ fields including <code>surface</code>, <code>source_label</code>, <code>target_l
 
 <h2 id="explain-plans">Explain plans</h2>
 
-<p><code>explain()</code> returns an <code>ExplainTrace</code> without executing the query.
-<code>explain_analyze()</code> executes it, including writes; use a transaction and rollback
-when those writes should be discarded. These methods accept query text only.
+<p><code>explain()</code> and <code>explain_analyze()</code> return plan diagnostics as an
+<code>ExplainTrace</code>. Planning may evaluate intermediate steps in a rollback scope.
+Graph changes do not persist, even if an enclosing transaction commits. The
+trace has no actual row counts or execution timings. These methods accept
+query text only.
 Indexed methods inspect plans/steps/statements, <code>snapshot()</code> returns owned
 metadata dataclasses, and <code>to_compact_string()</code> returns display text. Diagnostic
 text and identifiers can change between versions.</p>
@@ -1335,7 +1346,7 @@ text and identifiers can change between versions.</p>
     <span class="k">with</span> <span class="n">db</span><span class="o">.</span><span class="n">begin_tx</span><span class="p">()</span> <span class="k">as</span> <span class="n">tx</span><span class="p">:</span>
         <span class="k">with</span> <span class="n">tx</span><span class="o">.</span><span class="n">explain_analyze</span><span class="p">(</span><span class="s2">"CREATE (:Person {name:'Temporary'})"</span><span class="p">)</span> <span class="k">as</span> <span class="n">trace</span><span class="p">:</span>
             <span class="k">assert</span> <span class="n">trace</span><span class="o">.</span><span class="n">plan_count</span><span class="p">()</span> <span class="o">==</span> <span class="mi">1</span>
-        <span class="n">tx</span><span class="o">.</span><span class="n">rollback</span><span class="p">()</span>
+        <span class="n">tx</span><span class="o">.</span><span class="n">commit</span><span class="p">()</span>
     <span class="n">records</span> <span class="o">=</span> <span class="n">db</span><span class="o">.</span><span class="n">to_records</span><span class="p">(</span><span class="s2">"MATCH (p:Person) RETURN count(p) AS count"</span><span class="p">)</span>
 <span class="k">assert</span> <span class="nb">len</span><span class="p">(</span><span class="n">snapshot</span><span class="p">)</span> <span class="o">==</span> <span class="mi">1</span> <span class="ow">and</span> <span class="n">records</span> <span class="o">==</span> <span class="p">[{</span><span class="s2">"count"</span><span class="p">:</span> <span class="mi">1</span><span class="p">}]</span>
 <span class="nb">print</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">snapshot</span><span class="p">),</span> <span class="n">records</span><span class="p">)</span>
@@ -1393,11 +1404,17 @@ through normal Cypher. Use <code>open()</code> or <code>open_readonly()</code> t
 
 <h2 id="schema-migration">Schema migration</h2>
 
-<p>Opening a database never migrates it. The 0.2.62 runtime creates schema version
-11 and supports migration from schema versions 3 through 9. Migrate supported
-older formats on a writable connection before graph queries or transactions.
-Reopen read-only connections afterward. Databases created before Velr 0.2.14
-require reimporting source data.</p>
+<p>Velr 0.2.70 introduced storage schema version 12. New databases use version 12.
+When upgrading an existing deployment, check <code>needs_migration()</code> before
+serving graph queries. A database at version 11, or at versions 3 through 9,
+requires explicit migration. Graph queries on both writable and read-only
+connections raise <code>MigrationRequiredError</code> until migration completes.</p>
+
+<p>Back up the database before migrating. Use a writable connection to run
+<code>migrate()</code> or <code>MIGRATE DATABASE</code>, then reopen any read-only connections.
+Opening a database never migrates it. Migration is one-way. To return to an
+older release that requires version 11 or earlier, restore the backup.
+Databases created before Velr 0.2.14 require reimporting source data.</p>
 
 <p>This complete example uses a fresh database, so the report is <code>already_current</code>.
 In application maintenance code, open the existing path and inspect
